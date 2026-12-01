@@ -1,11 +1,13 @@
 import { toOrders } from './salesSheet.ts'
-import { buildPlan, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
+import { buildPlan, parseSizeExceptions, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
 
 export const AUTO_REMARK = 'Auto from Sales Orders'
 export const SALES_URL_KEY = 'sales_sheet_csv_url'
 export const LOOKUP_URL_KEY = 'item_lookup_csv_url'
 export const AUTO_ENABLED_KEY = 'auto_withdrawal_enabled'
 export const AUTO_START_KEY = 'auto_withdrawal_start'
+/** JSON list of sheet Item IDs withdrawn even without a size / with a size not on the lookup. */
+export const SIZE_EXCEPTIONS_KEY = 'size_exception_item_ids'
 
 // A normal run posts a handful. Far more than this means a wrong start date or a bad sheet edit.
 export const MAX_POSTS_PER_RUN = 100
@@ -104,7 +106,7 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
   const { data: settingRows, error: settingError } = await db
     .from('app_settings')
     .select('key, value')
-    .in('key', [SALES_URL_KEY, LOOKUP_URL_KEY, AUTO_ENABLED_KEY, AUTO_START_KEY])
+    .in('key', [SALES_URL_KEY, LOOKUP_URL_KEY, AUTO_ENABLED_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY])
   if (settingError) throw new Error(settingError.message)
   // deno-lint-ignore no-explicit-any
   const settings = new Map<string, string>((settingRows ?? []).map((s: any) => [s.key, s.value]))
@@ -128,7 +130,8 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
 
   const jobOrders = [...new Set(orders.filter((o) => o.date >= start && o.date <= today).map((o) => o.jobOrder))]
   const withdrawn = await loadWithdrawn(db, jobOrders, rolls)
-  const plan = buildPlan({ orders, lookup, from: start, to: today, items, rolls, withdrawn, itemChoice: {}, coreChoice: {}, excluded: new Set() })
+  const sizeExceptions = parseSizeExceptions(settings.get(SIZE_EXCEPTIONS_KEY))
+  const plan = buildPlan({ orders, lookup, from: start, to: today, items, rolls, withdrawn, itemChoice: {}, coreChoice: {}, excluded: new Set(), sizeExceptions })
 
   const ready = plan.filter((p) => p.state === 'ready')
   const held = plan.filter((p) => p.state === 'input' || p.state === 'blocked' || p.state === 'changed')

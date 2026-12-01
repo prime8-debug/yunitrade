@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty, type StockRow } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
-import { AUTO_START_KEY, LOOKUP_URL_KEY, loadWithdrawn } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
-import { buildPlan, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
+import { AUTO_START_KEY, LOOKUP_URL_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { buildPlan, parseSizeExceptions, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
 
 const REMARK = 'From Sales Orders'
 
@@ -34,6 +34,7 @@ export function ApplyWithdrawals() {
   const [itemChoice, setItemChoice] = useState<Record<string, string>>({})
   const [coreChoice, setCoreChoice] = useState<Record<string, string>>({})
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
+  const [sizeExceptions, setSizeExceptions] = useState<Set<string>>(new Set())
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
 
   const [loading, setLoading] = useState(true)
@@ -50,10 +51,11 @@ export function ApplyWithdrawals() {
     supabase
       .from('app_settings')
       .select('key, value')
-      .in('key', [LOOKUP_URL_KEY, AUTO_START_KEY])
+      .in('key', [LOOKUP_URL_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY])
       .then(({ data, error }) => {
         if (error) setError(errorMessage(error))
         setUrl(data?.find((s) => s.key === LOOKUP_URL_KEY)?.value || null)
+        setSizeExceptions(parseSizeExceptions(data?.find((s) => s.key === SIZE_EXCEPTIONS_KEY)?.value))
         // With automation set up, what's left to review is everything since it started.
         const start = data?.find((s) => s.key === AUTO_START_KEY)?.value
         if (start && start < today()) setFrom(start)
@@ -95,8 +97,8 @@ export function ApplyWithdrawals() {
   }, [load])
 
   const plan = useMemo(
-    () => buildPlan({ orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded }),
-    [orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded],
+    () => buildPlan({ orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions }),
+    [orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions],
   )
   const toPost = plan.filter((p) => p.state === 'ready' && !excluded.has(p.order.key))
   const count = (state: PlanRow['state']) => plan.filter((p) => p.state === state).length
@@ -282,7 +284,14 @@ export function ApplyWithdrawals() {
                   <td className="font-mono font-semibold whitespace-nowrap">{o.jobOrder}</td>
                   <td>{o.customer}</td>
                   <td>
-                    <div className="font-mono whitespace-nowrap">{o.itemId}</div>
+                    <div className="font-mono whitespace-nowrap">
+                      {o.itemId}
+                      {sizeExceptions.has(o.itemId.trim().toUpperCase().replace(/\s+/g, ' ')) && (
+                        <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] text-blue-700" title="Tagged in Size Exceptions">
+                          size exception
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-slate-500">{o.itemDescription}</div>
                   </td>
                   <td className="whitespace-nowrap">

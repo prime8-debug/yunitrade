@@ -56,9 +56,24 @@ export interface PlanInput {
   itemChoice: Record<string, string>
   coreChoice: Record<string, string>
   excluded: Set<string>
+  /** Sheet Item IDs tagged in "Size Exceptions": withdrawn even with no size or a size not on the lookup. */
+  sizeExceptions?: Set<string>
+}
+
+/** The "Size Exceptions" setting (a JSON list of sheet Item IDs) → a set of upper-cased Item IDs. */
+export function parseSizeExceptions(value: string | null | undefined): Set<string> {
+  try {
+    const list = JSON.parse(value || '[]')
+    return new Set(Array.isArray(list) ? list.map((s) => upper(String(s))).filter(Boolean) : [])
+  } catch {
+    return new Set()
+  }
 }
 
 const APPLIED_STATUSES = new Set(['DELIVERY', 'PICK-UP', 'WAITING'])
+
+/** Sheet Item IDs that can still be withdrawn when sales leaves the width and length blank. */
+const NO_SIZE_ITEM_IDS = /^(SR|NR)_|^DTF$/
 
 const upper = (s: string) => s.trim().toUpperCase().replace(/\s+/g, ' ')
 
@@ -113,8 +128,10 @@ type Match =
 /**
  * Applies the lookup rules to one sales order. Returns null for orders that aren't ours to
  * apply: Item IDs not on the lookup tab, and cancelled orders.
+ * `sizeException` (tagged in "Size Exceptions") lets the order through when it has no size or a size
+ * that isn't on the lookup: it's matched by description, else to the Item ID's item code(s).
  */
-export function matchOrder(order: OrderRow, lookup: LookupRow[]): Match | null {
+export function matchOrder(order: OrderRow, lookup: LookupRow[], sizeException = false): Match | null {
   const id = upper(order.itemId)
   const rows = lookup.filter((l) => upper(l.itemId) === id)
   if (rows.length === 0) return null
@@ -142,18 +159,27 @@ export function matchOrder(order: OrderRow, lookup: LookupRow[]): Match | null {
   if (!unit) return manual('Sales order has no unit')
   if (unit === 'M') return manual('Unit M — enter by hand')
 
+  const byDescription = () => rows.filter((l) => upper(l.description) === upper(order.itemDescription))
+
   if (width !== null && length !== null) {
-    const found = rows.filter((l) => l.width === width && l.length === length)
-    if (found.length === 0) return manual(`Size ${order.width} × ${order.length} isn't on the lookup`)
+    let found = rows.filter((l) => l.width === width && l.length === length)
+    if (found.length === 0) {
+      if (!sizeException) return manual(`Size ${order.width} × ${order.length} isn't on the lookup`)
+      found = byDescription()
+      if (found.length === 0) found = rows
+    }
     const candidates = codes(found)
     return candidates.length ? { kind: 'stock', candidates, quantity } : manual('Lookup row has no ITEMCODE IN FRONTEND')
   }
 
-  // No size on the order: only SR_ and NR_ items may be matched by description.
-  if (!/^(SR|NR)_/.test(id)) return manual('No width and length on the sales order')
-  const found = rows.filter((l) => upper(l.description) === upper(order.itemDescription))
-  if (found.length === 0) return manual(`Description isn't on the lookup`)
-  const candidates = codes(found)
+  // No size on the order: only SR_, NR_, DTF and tagged items may go ahead, matched by description —
+  // or, when the Item ID has just one item code on the lookup (DTF), by that code.
+  // A tagged item with several codes and no description match lets the person choose among them all.
+  if (!sizeException && !NO_SIZE_ITEM_IDS.test(id)) return manual('No width and length on the sales order')
+  const found = byDescription()
+  const onlyCode = codes(rows).length === 1
+  if (found.length === 0 && !onlyCode && !sizeException) return manual(`Description isn't on the lookup`)
+  const candidates = codes(found.length ? found : rows)
   return candidates.length ? { kind: 'stock', candidates, quantity } : manual('Lookup row has no ITEMCODE IN FRONTEND')
 }
 
@@ -178,6 +204,7 @@ export function withdrawalParams(p: PlanRow, remark: string) {
 /** One screen's worth of decisions for a date range: what can post, and why the rest can't. */
 export function buildPlan(input: PlanInput): PlanRow[] {
   const { orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded } = input
+  const sizeExceptions = input.sizeExceptions ?? new Set<string>()
   const itemByCode = new Map(items.map((i) => [upper(i.item_code), i]))
   const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
   const rollLeft = new Map(rolls.map((r) => [r.roll_id, Number(r.remaining_yards)]))
@@ -202,7 +229,7 @@ export function buildPlan(input: PlanInput): PlanRow[] {
       return keys.map((k) => withdrawn.get(k)).find((q) => q !== undefined)
     }
 
-    const match = matchOrder(order, orderLookup)
+    const match = matchOrder(order, orderLookup, sizeExceptions.has(upper(order.itemId)))
     if (!match) {
       const posted = upper(order.status ?? '') === 'CANCELLED' ? liveQuantity(orderLookup) : undefined
       if (posted !== undefined) {
