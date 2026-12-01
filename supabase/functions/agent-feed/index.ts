@@ -7,6 +7,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const PAGE = 1000 // PostgREST returns at most 1000 rows per request
 const MAX_DAYS = 120
+const RECENT_HOURS = 72 // recent_withdrawals: posted or voided in the last 3 days
 
 // deno-lint-ignore no-explicit-any
 type Query = any
@@ -40,7 +41,7 @@ Deno.serve(async (req) => {
   try {
     const [stock, year, ledger, withdrawals, receipts, run, orders, shipments] = await Promise.all([
       all(() => db.from('current_stock').select('*').eq('active', true).order('item_code')),
-      db.from('stock_years').select('start_date').order('start_date', { ascending: false }).limit(1).maybeSingle(),
+      db.from('stock_years').select('start_date, closed_at').order('start_date', { ascending: false }).limit(1).maybeSingle(),
       all(() =>
         db
           .from('inventory_transactions')
@@ -101,6 +102,62 @@ Deno.serve(async (req) => {
         }
       })
 
+    // Recent Roll/PC withdrawals (the Withdraw tab), posted or voided in the last RECENT_HOURS, each with the
+    // item's balance right after it, worked out like the tab's Ending Bal.: the item's ledger in date, then
+    // time-entered order, counting only the current stock year.
+    const sinceIso = new Date(Date.now() - RECENT_HOURS * 3_600_000).toISOString()
+    const recent = await all(() =>
+      db
+        .from('withdrawals')
+        .select('id, created_at, entry_date, withdrawal_no, customer, remarks, quantity, voided_at, item_id, items(item_code, description, width, width_unit, length, length_unit, uom)')
+        .or(`created_at.gte.${sinceIso},voided_at.gte.${sinceIso}`)
+        .order('created_at'),
+    )
+    const ending: Record<string, number> = {}
+    const itemIds = [...new Set(recent.map((w) => w.item_id as string))]
+    if (itemIds.length) {
+      const closed = year.data?.closed_at as string | undefined
+      const inYear = (t: Record<string, unknown>) =>
+        !start || (t.transaction_date as string) >= start || (!!closed && (t.created_at as string) > closed)
+      const rows = await all(() =>
+        db
+          .from('inventory_transactions')
+          .select('id, item_id, quantity, reference_id, transaction_type, transaction_date, created_at')
+          .in('item_id', itemIds)
+          .order('transaction_date')
+          .order('created_at')
+          .order('id'),
+      )
+      const running = new Map<string, number>()
+      for (const t of rows) {
+        if (!inYear(t)) continue
+        const balance = (running.get(t.item_id as string) ?? 0) + Number(t.quantity)
+        running.set(t.item_id as string, balance)
+        if (t.reference_id && t.transaction_type !== 'REVERSAL') ending[t.reference_id as string] = balance
+      }
+    }
+    const recentWithdrawals = recent.map((w) => {
+      const it = (w.items ?? {}) as Record<string, unknown>
+      return {
+        id: w.id,
+        created_at: w.created_at,
+        date: w.entry_date,
+        code: it.item_code ?? null,
+        description: it.description ?? null,
+        width: num(it.width),
+        width_unit: it.width_unit ?? null,
+        length: num(it.length),
+        length_unit: it.length_unit ?? null,
+        uom: it.uom ?? null,
+        qty: num(w.quantity),
+        ending: ending[w.id as string] ?? null,
+        withdrawal_no: w.withdrawal_no,
+        customer: w.customer,
+        remarks: w.remarks,
+        voided_at: w.voided_at,
+      }
+    })
+
     return Response.json({
       generated_at: new Date().toISOString(),
       today,
@@ -112,6 +169,7 @@ Deno.serve(async (req) => {
       auto_withdrawals: run.data ?? null,
       open_purchase_orders: orders,
       incoming_shipments: shipments,
+      recent_withdrawals: recentWithdrawals,
     })
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 })

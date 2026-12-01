@@ -47,6 +47,17 @@ Active items with stock and average per month (same numbers as the Stocks tab), 
 last 60 days (up to 120 with `?days=`), the latest automatic withdrawal run with its held orders,
 open purchase orders and incoming shipments.
 
+## Withdrawal reports (update)
+
+The feed also returns the Roll/PC withdrawals posted or voided in the last 3 days (the Withdraw tab), each with
+its Ending Bal., so Hivedesk's Will can report new withdrawals on Telegram. After pulling this change, redeploy:
+
+```
+supabase functions deploy agent-feed --no-verify-jwt --use-api --project-ref qmsrlhvvfgqdbtgcjueo
+```
+
+The secret stays the same. It is still read-only.
+
 ## Stopping it
 
 Remove the two lines from Hivedesk's `.env`, or change the password:
