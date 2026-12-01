@@ -41,6 +41,12 @@ export interface PlanRow {
   item: PlanItem | null
   roll: YardsRoll | null
   quantity: number
+  /**
+   * Set when `item` is short of stock and a wider roll of the same product is split for it,
+   * e.g. 1 × 3431-EGP-YEL-48 → 2 × 3431-EGP-YEL-24: the customer gets `quantity`, the rest
+   * goes into stock. Posted with post_sales_order_split instead of a plain withdrawal.
+   */
+  split?: { source: PlanItem; sourceQuantity: number; produced: number }
 }
 
 export interface PlanInput {
@@ -201,6 +207,55 @@ export function withdrawalParams(p: PlanRow, remark: string) {
   }
 }
 
+/** Arguments of post_sales_order_split for a row with `split` set. */
+export function splitParams(p: PlanRow, remark: string) {
+  const { order: o, item, quantity, split } = p
+  return {
+    p_source_item_id: split!.source.item_id,
+    p_output_item_id: item!.item_id,
+    p_source_quantity: split!.sourceQuantity,
+    p_customer_quantity: quantity,
+    p_entry_date: o.date,
+    p_job_order: o.jobOrder,
+    p_customer: o.customer || null,
+    // The Job Order goes in the remarks too, so the split operation names the order it was cut for.
+    p_remarks: `${remark} — ${o.jobOrder}`,
+  }
+}
+
+const sameUnit = (a: string | null, b: string | null) => upper(a ?? '') === upper(b ?? '')
+
+/**
+ * A wider roll of the same product that can be split to cover `quantity` of `output`:
+ * same item code apart from the trailing width (3431-EGP-YEL-48 for 3431-EGP-YEL-24), a width
+ * that divides evenly into the output's in the same unit, the same length, and enough on hand.
+ * The same checks post_split_withdrawal makes. Fewest pieces per roll first (least cutting).
+ */
+export function findSplitSource(output: PlanItem, quantity: number, items: PlanItem[], stockLeft: Map<string, number>) {
+  const m = output.item_code.match(/^(.*)-\d+$/)
+  if (!m || !Number.isInteger(quantity) || output.width == null || !(output.width > 0)) return null
+  const prefix = upper(m[1]) + '-'
+  const options = items
+    .filter((s) => {
+      const code = upper(s.item_code)
+      if (s.item_id === output.item_id || !code.startsWith(prefix) || !/^\d+$/.test(code.slice(prefix.length))) return false
+      if (s.width == null || !sameUnit(s.width_unit, output.width_unit)) return false
+      const ratio = s.width / output.width!
+      if (!Number.isInteger(ratio) || ratio < 2) return false
+      if (s.length != null && output.length != null && (s.length !== output.length || !sameUnit(s.length_unit, output.length_unit))) return false
+      return true
+    })
+    .map((s) => {
+      const perRoll = s.width! / output.width!
+      const sourceQuantity = Math.ceil(quantity / perRoll)
+      return { source: s, sourceQuantity, produced: sourceQuantity * perRoll, perRoll }
+    })
+    .filter((o) => o.sourceQuantity <= (stockLeft.get(o.source.item_id) ?? 0))
+    .sort((a, b) => a.perRoll - b.perRoll || a.source.item_code.localeCompare(b.source.item_code))
+  const best = options[0]
+  return best ? { source: best.source, sourceQuantity: best.sourceQuantity, produced: best.produced } : null
+}
+
 /** One screen's worth of decisions for a date range: what can post, and why the rest can't. */
 export function buildPlan(input: PlanInput): PlanRow[] {
   const { orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded } = input
@@ -309,7 +364,25 @@ export function buildPlan(input: PlanInput): PlanRow[] {
     }
     const left = stockLeft.get(item.item_id) ?? 0
     if (quantity > left) {
-      plan.push({ ...row, item, state: 'blocked', note: `Not enough stock: ${left} on hand` })
+      // Short of this size: split a wider roll of the same product for it, if there's one in stock.
+      const split = findSplitSource(item, quantity, items, stockLeft)
+      if (!split) {
+        plan.push({ ...row, item, state: 'blocked', note: `Not enough stock: ${left} on hand` })
+        continue
+      }
+      if (!claim(item.item_id)) {
+        plan.push({ ...row, item, state: 'blocked', note: 'Same job order and item twice in the sheet' })
+        continue
+      }
+      if (isIn) {
+        // The customer's pieces come out of the split; the rest of it goes into stock.
+        stockLeft.set(split.source.item_id, (stockLeft.get(split.source.item_id) ?? 0) - split.sourceQuantity)
+        stockLeft.set(item.item_id, left + split.produced - quantity)
+      }
+      plan.push({
+        ...row, item, split, state: 'ready',
+        note: `Split ${split.sourceQuantity} × ${split.source.item_code} → ${split.produced} × ${item.item_code} (${left} on hand)`,
+      })
       continue
     }
     if (!claim(item.item_id)) {

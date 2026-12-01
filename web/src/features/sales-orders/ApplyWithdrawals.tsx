@@ -3,7 +3,7 @@ import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty, type StockRow } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
 import { AUTO_START_KEY, LOOKUP_URL_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
-import { buildPlan, parseSizeExceptions, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
+import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
 
 const REMARK = 'From Sales Orders'
 
@@ -147,6 +147,8 @@ export function ApplyWithdrawals() {
         p_withdrawal_no: o.jobOrder,
       })
     }
+    // Short of the ordered size: split a wider roll for it (see findSplitSource).
+    if (p.split) return supabase.rpc('post_sales_order_split', splitParams(p, REMARK))
     return supabase.rpc('post_sales_order_withdrawal', withdrawalParams(p, REMARK))
   }
 

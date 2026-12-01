@@ -8,6 +8,7 @@ import { inYear, useStockYear, yearFilter, type StockYear } from '../../lib/useS
 import { isSuggestionPick, matchJobOrders, useSalesOrders } from '../../lib/useSalesOrders'
 import { formatQty, type StockRow } from '../../lib/types'
 import type { MovementConfig } from './configs'
+import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD in local time
 
@@ -38,7 +39,98 @@ interface RecentRow {
     length: number | null
     length_unit: string | null
   } | null
+  /** Received only: a row made from a split operation rather than a Received entry. */
+  split?: { auto: boolean; jobOrder: string | null; toCustomer: number; toStock: number }
   [field: string]: unknown
+}
+
+/**
+ * How a withdrawal was made, from its remarks: the automation writes "Auto from Sales Orders",
+ * and "Auto from Sales Orders — <Job Order>" when it split a wider roll for the order.
+ * Anything else was entered by a person; its own remark (if any) is kept as the note.
+ */
+function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto split' | 'Manual'; note: string } {
+  const text = String(remarks ?? '').trim()
+  if (text.startsWith(AUTO_REMARK)) return { label: text.slice(AUTO_REMARK.length).trim() ? 'Auto split' : 'Auto', note: '' }
+  return { label: 'Manual', note: text }
+}
+
+const SOURCE_STYLE = {
+  Auto: 'bg-blue-50 text-blue-700',
+  'Auto split': 'bg-violet-50 text-violet-700',
+  Manual: 'bg-slate-100 text-slate-700',
+}
+
+function WithdrawalSource({ remarks }: { remarks: unknown }) {
+  const { label, note } = withdrawalSource(remarks)
+  return (
+    <span className="whitespace-nowrap">
+      <span className={`badge ${SOURCE_STYLE[label]}`}>{label}</span>
+      {note && <span className="ml-2 whitespace-normal text-slate-600">{note}</span>}
+    </span>
+  )
+}
+
+interface SplitOperation {
+  id: string
+  operation_no: string
+  entry_date: string
+  created_at: string
+  source_quantity: number
+  produced_quantity: number
+  customer_quantity: number
+  stock_quantity: number
+  withdrawal_no: string | null
+  remarks: string | null
+  source: { item_code: string } | null
+  output: RecentRow['item']
+}
+
+/** This year's (not voided) splits, shaped as Received rows: the pieces each split made. */
+async function loadSplitRows(year: StockYear | null): Promise<RecentRow[]> {
+  const query = supabase
+    .from('inventory_operations')
+    .select(
+      'id, operation_no, entry_date, created_at, source_quantity, produced_quantity, customer_quantity, stock_quantity, withdrawal_no, remarks, ' +
+        'source:items!inventory_operations_source_item_id_fkey(item_code), ' +
+        'output:items!inventory_operations_output_item_id_fkey(item_code, description, width, width_unit, length, length_unit)',
+    )
+    .is('voided_at', null)
+  const { data, error } = await (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
+  if (error) return []
+  return ((data as unknown as SplitOperation[]) ?? []).map((op) => ({
+    id: `split-${op.id}`,
+    entry_date: op.entry_date,
+    created_at: op.created_at,
+    quantity: op.produced_quantity,
+    description: null,
+    width: null,
+    width_unit: null,
+    length: null,
+    length_unit: null,
+    item: op.output,
+    mrr_no: op.operation_no,
+    supplier: `Split from ${formatQty(op.source_quantity)} × ${op.source?.item_code ?? '?'}`,
+    remarks: op.remarks,
+    split: {
+      auto: String(op.remarks ?? '').startsWith(AUTO_REMARK),
+      jobOrder: op.withdrawal_no,
+      toCustomer: op.customer_quantity,
+      toStock: op.stock_quantity,
+    },
+  }))
+}
+
+/** Remarks cell of a split row on Received: where its pieces went. */
+function SplitNote({ split }: { split: NonNullable<RecentRow['split']> }) {
+  return (
+    <span>
+      <span className={`badge ${split.auto ? SOURCE_STYLE['Auto split'] : SOURCE_STYLE.Manual}`}>{split.auto ? 'Auto split' : 'Manual split'}</span>
+      <span className="ml-2 text-slate-600">
+        {formatQty(split.toCustomer)} to customer{split.jobOrder ? ` (${split.jobOrder})` : ''}, {formatQty(split.toStock)} to stock
+      </span>
+    </span>
+  )
 }
 
 interface LedgerEntry {
@@ -73,14 +165,22 @@ async function loadEndingBalances(rows: RecentRow[], year: StockYear | null): Pr
     ledger.push(...((data as LedgerEntry[]) ?? []))
     if (!data || data.length < PAGE) break
   }
+  // Rows posted together (same item, date and moment) count as one step: a split adds the new
+  // pieces and withdraws the customer's at the same instant, and their order within it is
+  // arbitrary, so the balance is taken after the whole step (0, not -2 then 0).
   const running = new Map<string, number>()
-  const after: Record<string, number> = {}
+  const stepBalance = new Map<string, number>()
+  const refStep: [string, string][] = []
   for (const t of ledger) {
     if (!inYear(year, t.transaction_date, t.created_at)) continue
     const balance = (running.get(t.item_id) ?? 0) + Number(t.quantity)
     running.set(t.item_id, balance)
-    if (t.reference_id && t.transaction_type !== 'REVERSAL') after[t.reference_id] = balance
+    const step = `${t.item_id}|${t.transaction_date}|${t.created_at}`
+    stepBalance.set(step, balance)
+    if (t.reference_id && t.transaction_type !== 'REVERSAL') refStep.push([t.reference_id, step])
   }
+  const after: Record<string, number> = {}
+  for (const [ref, step] of refStep) after[ref] = stepBalance.get(step)!
   return after
 }
 
@@ -134,7 +234,14 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     // Voided entries drop off this list; they stay in the item's history in Stocks.
     const query = supabase.from(config.table).select('*, item:items(item_code, description, width, width_unit, length, length_unit)').is('voided_at', null)
     const { data } = await (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
-    const rows = (data as RecentRow[]) ?? []
+    let rows = (data as RecentRow[]) ?? []
+    // Received also lists the rolls made by splits (Stocks counts them as Received), so it's
+    // clear where they came from. They're voided from Split & Withdraw, not here.
+    if (config.table === 'receipts') {
+      rows = [...rows, ...(await loadSplitRows(year))]
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+        .slice(0, 50)
+    }
     setRecent(rows)
     if (showsBalance) setBalances(await loadEndingBalances(rows, year))
   }, [config.table, config.showCatalog, year, showsBalance])
@@ -143,7 +250,16 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     loadRecent()
   }, [loadRecent])
   // Balances also move when stock is received, split or adjusted elsewhere.
-  useRealtime(config.showCatalog ? [] : showsBalance ? [config.table, 'inventory_transactions'] : [config.table], loadRecent)
+  useRealtime(
+    config.showCatalog
+      ? []
+      : showsBalance
+        ? [config.table, 'inventory_transactions']
+        : config.table === 'receipts'
+          ? [config.table, 'inventory_operations'] // splits are listed too
+          : [config.table],
+    loadRecent,
+  )
 
   const qty = Number(quantity)
   const overStock = config.checksStock && item != null && qty > Number(item.on_hand)
@@ -151,7 +267,13 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const visibleRecent = recentQuery.trim()
     ? recent.filter((r) => {
         const q = recentQuery.trim().toLowerCase()
-        const haystack = [r.item?.item_code, r.item?.description, r.description, ...config.fields.map((f) => r[f.name])]
+        const haystack = [
+          r.item?.item_code,
+          r.item?.description,
+          r.description,
+          ...config.fields.map((f) => r[f.name]),
+          config.table === 'withdrawals' && withdrawalSource(r.remarks).label, // so "auto split" / "manual" filter too
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
@@ -477,10 +599,18 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                       <td className="text-right font-semibold">{balances[r.id] != null ? formatQty(balances[r.id]) : ''}</td>
                     )}
                     {config.fields.map((f) => (
-                      <td key={f.name}>{String(r[f.name] ?? '')}</td>
+                      <td key={f.name} className={r.split && f.name === 'mrr_no' ? 'font-mono text-xs text-slate-500' : ''}>
+                        {r.split && f.name === 'remarks' ? (
+                          <SplitNote split={r.split} />
+                        ) : config.table === 'withdrawals' && f.name === 'remarks' ? (
+                          <WithdrawalSource remarks={r.remarks} />
+                        ) : (
+                          String(r[f.name] ?? '')
+                        )}
+                      </td>
                     ))}
                     <td className="text-right whitespace-nowrap no-underline">
-                      {isAdmin && (
+                      {isAdmin && !r.split && (
                         <button className="text-xs text-red-600 underline" onClick={() => voidEntry(r)}>
                           Void
                         </button>

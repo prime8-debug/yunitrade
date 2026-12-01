@@ -57,7 +57,8 @@ export function AutoWithdrawals() {
     const postQuery = supabase
       .from('withdrawals')
       .select('id, entry_date, quantity, withdrawal_no, customer, item:items(item_code)')
-      .eq('remarks', AUTO_REMARK)
+      // Auto splits add " — <Job Order>" after the remark.
+      .like('remarks', `${AUTO_REMARK}%`)
       .is('voided_at', null)
     const [runRes, postRes] = await Promise.all([
       supabase.from('auto_withdrawal_runs').select('*').order('ran_at', { ascending: false }).limit(10),

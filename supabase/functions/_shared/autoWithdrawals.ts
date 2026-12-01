@@ -1,5 +1,5 @@
 import { toOrders } from './salesSheet.ts'
-import { buildPlan, parseSizeExceptions, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
+import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
 
 export const AUTO_REMARK = 'Auto from Sales Orders'
 export const SALES_URL_KEY = 'sales_sheet_csv_url'
@@ -143,7 +143,10 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
 
   const failures: string[] = []
   for (const p of ready) {
-    const { error } = await db.rpc('post_sales_order_withdrawal', withdrawalParams(p, AUTO_REMARK))
+    // Short of the ordered size: split a wider roll for it (see findSplitSource).
+    const { error } = p.split
+      ? await db.rpc('post_sales_order_split', splitParams(p, AUTO_REMARK))
+      : await db.rpc('post_sales_order_withdrawal', withdrawalParams(p, AUTO_REMARK))
     if (!error) {
       result.posted++
     } else if (!error.message.startsWith('Already withdrawn')) {
