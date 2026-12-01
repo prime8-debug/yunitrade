@@ -253,7 +253,7 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <input className="input w-64" placeholder="Filter…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="input w-96 max-w-full" placeholder="Filter…" value={query} onChange={(e) => setQuery(e.target.value)} />
         {!readOnlyAdd && editingId === null && (
           <button className="btn-primary" onClick={startAdd}>
             Add {noun.toLowerCase()}

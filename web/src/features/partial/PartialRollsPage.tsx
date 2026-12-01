@@ -89,7 +89,7 @@ function PartialStockTable() {
             <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
             Hide zero balance
           </label>
-          <input className="input w-64" placeholder="Search roll no., item, description…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input w-96 max-w-full" placeholder="Search roll no., item, description…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
 

@@ -558,12 +558,20 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
       ) : (
         <div>
           <h2 className="font-semibold text-slate-700 mb-2">Recent entries</h2>
-          <input
-            className="input w-64 mb-2"
-            placeholder="Filter by item, code, customer…"
-            value={recentQuery}
-            onChange={(e) => setRecentQuery(e.target.value)}
-          />
+          <div className="mb-2 flex items-center gap-2">
+            <input
+              className="input w-96 max-w-full"
+              placeholder="Filter by item, code, customer…"
+              value={recentQuery}
+              onChange={(e) => setRecentQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setRecentQuery('') // Esc clears too
+              }}
+            />
+            <button type="button" className="btn-secondary" disabled={!recentQuery} onClick={() => setRecentQuery('')}>
+              Clear
+            </button>
+          </div>
           <div className="card overflow-x-auto">
             <table className="table">
               <thead>

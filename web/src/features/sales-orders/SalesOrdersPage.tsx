@@ -110,7 +110,7 @@ export function SalesOrdersPage() {
       <div>
         <div className="flex flex-wrap items-center gap-3 mb-2">
           <input
-            className="input w-64"
+            className="input w-96 max-w-full"
             placeholder="Filter by date, job order, customer, item…"
             value={query}
             onChange={(e) => {

@@ -469,7 +469,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
       <div>
         <h2 className="font-semibold text-slate-700 mb-2">{config.title} Rolls</h2>
         <input
-          className="input w-64 mb-2"
+          className="input w-96 max-w-full mb-2"
           placeholder="Filter by item code, description, roll no…"
           value={listQuery}
           onChange={(e) => setListQuery(e.target.value)}

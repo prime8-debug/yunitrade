@@ -34,7 +34,7 @@ export function ItemsCatalog({ editableBeginning }: Props) {
 
   return (
     <div>
-      <input className="input w-64 mb-2" placeholder="Filter items…" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input className="input w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={(e) => setQuery(e.target.value)} />
       <div className="card overflow-x-auto">
         <table className="table">
           <thead>

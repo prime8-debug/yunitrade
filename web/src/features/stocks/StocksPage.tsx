@@ -63,7 +63,7 @@ export function StocksPage() {
             <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
             Hide zero stock
           </label>
-          <input className="input w-64" placeholder="Search code or description…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input w-96 max-w-full" placeholder="Search code or description…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
 

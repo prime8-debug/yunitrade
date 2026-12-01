@@ -302,7 +302,7 @@ export function SplitWithdrawPage() {
       <div>
         <h3 className="font-semibold text-slate-700 mb-2">Recent split operations</h3>
         <input
-          className="input w-64 mb-2"
+          className="input w-96 max-w-full mb-2"
           placeholder="Filter by operation, item, customer…"
           value={recentQuery}
           onChange={(e) => setRecentQuery(e.target.value)}
