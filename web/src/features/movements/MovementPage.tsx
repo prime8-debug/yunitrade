@@ -403,15 +403,22 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
           {message && <p className="-mt-1">{messageText}</p>}
         </form>
       ) : (
-        <form onSubmit={submit} className="card p-5 grid gap-4 md:grid-cols-2 lg:grid-cols-6">
-          {itemField('md:col-span-2 lg:col-span-3')}
-          {descriptionField('md:col-span-2 lg:col-span-3')}
-          {quantityField('')}
-          {widthField('')}
-          {lengthField('')}
-          {dateField('')}
-          {config.fields.map((f, n) => renderExtraField(f, n, f.wide ? 'md:col-span-2 lg:col-span-2' : ''))}
-          {actions('md:col-span-2 lg:col-span-6 flex items-center gap-3')}
+        // Beginning layout: Item, Description, Quantity, Width, Length, Notes on top;
+        // Date and the buttons underneath.
+        <form onSubmit={submit} className="card p-5 space-y-4">
+          <div className="flex flex-wrap items-start gap-4">
+            {itemField('flex-1 min-w-64')}
+            {descriptionField('flex-1 min-w-64')}
+            {quantityField('w-32')}
+            {widthField('w-32')}
+            {lengthField('w-36')}
+            {config.fields.map((f, n) => renderExtraField(f, n, 'flex-1 min-w-64'))}
+          </div>
+          <div className="flex flex-wrap items-end gap-4">
+            {dateField('w-40')}
+            {actions('flex flex-wrap items-center gap-3', false)}
+          </div>
+          {message && <p className="-mt-1">{messageText}</p>}
         </form>
       )}
 
