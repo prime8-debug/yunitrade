@@ -37,7 +37,7 @@ const CARDS = [
   },
   {
     // A separate app: opens in a new browser tab so this one stays open.
-    href: 'https://landed-cost-ten.vercel.app/',
+    href: 'https://landed-cost.primeonlineselling.workers.dev/',
     title: 'Landed Cost',
     text: 'Work out the landed cost of imported goods.',
     sections: [],
