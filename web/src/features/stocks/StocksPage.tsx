@@ -6,6 +6,16 @@ import { useSheetUnits } from '../../lib/useSheetUnits'
 import { formatQty, isLowStock, type StockRow } from '../../lib/types'
 import { ItemHistory } from './ItemHistory'
 
+/**
+ * Stock Coverage = On Hand ÷ Average per Month (same average as its column), to 2 decimals.
+ * Blank when nothing was withdrawn yet (no average to divide by); 0 when nothing is on hand.
+ */
+function stockCoverage(onHand: number, withdrawn: number, monthNo: number): string {
+  const perMonth = Number(withdrawn) / monthNo
+  if (!(perMonth > 0)) return ''
+  return formatQty(Math.round((Math.max(Number(onHand), 0) / perMonth) * 100) / 100)
+}
+
 export function StocksPage() {
   const [rows, setRows] = useState<StockRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -89,19 +99,22 @@ export function StocksPage() {
               </th>
               <th className="text-right">Low Level</th>
               <th className="text-right">On Hand</th>
+              <th className="text-right" title="On Hand ÷ Average per Month: about how many months the stock lasts">
+                Stock Coverage
+              </th>
             </tr>
           </thead>
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={13} className="text-center text-slate-400 py-8">
+                <td colSpan={14} className="text-center text-slate-400 py-8">
                   Loading…
                 </td>
               </tr>
             )}
             {!loading && visible.length === 0 && (
               <tr>
-                <td colSpan={13} className="text-center text-slate-400 py-8">
+                <td colSpan={14} className="text-center text-slate-400 py-8">
                   No items.
                 </td>
               </tr>
@@ -127,6 +140,7 @@ export function StocksPage() {
                   {formatQty(r.on_hand)}
                   {isLowStock(r) && Number(r.on_hand) > 0 ? ' ⚠' : ''}
                 </td>
+                <td className="text-right">{stockCoverage(r.on_hand, r.withdrawn, monthNo)}</td>
               </tr>
             ))}
           </tbody>
