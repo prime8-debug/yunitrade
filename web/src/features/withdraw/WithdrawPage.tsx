@@ -4,14 +4,16 @@ import { MovementPage } from '../movements/MovementPage'
 import { RollLedgerPanel } from './RollLedgerPanel'
 import { PARTIAL, YARDS } from './rollLedgerConfigs'
 import { SplitWithdrawPage } from './SplitWithdrawPage'
+import { VerifyWithdrawalsPage } from './VerifyWithdrawalsPage'
 
-type SubTab = 'roll' | 'split' | 'yards' | 'partial'
+type SubTab = 'roll' | 'split' | 'yards' | 'partial' | 'verify'
 
 const TABS: { id: SubTab; label: string }[] = [
   { id: 'roll', label: 'Roll / PC' },
   { id: 'split', label: 'Split & Withdraw' },
   { id: 'yards', label: 'Yards' },
   { id: 'partial', label: 'Partial' },
+  { id: 'verify', label: 'Verify' },
 ]
 
 /** The Withdraw screen covers three different kinds of stock, each with its own workflow. */
@@ -39,6 +41,7 @@ export function WithdrawPage() {
       {tab === 'split' && <SplitWithdrawPage key="withdraw-split" />}
       {tab === 'yards' && <RollLedgerPanel key="withdraw-yards" config={YARDS} mode="withdraw" />}
       {tab === 'partial' && <RollLedgerPanel key="withdraw-partial" config={PARTIAL} mode="withdraw" />}
+      {tab === 'verify' && <VerifyWithdrawalsPage key="withdraw-verify" />}
     </div>
   )
 }

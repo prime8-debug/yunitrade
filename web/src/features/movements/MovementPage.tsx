@@ -9,6 +9,7 @@ import { isSuggestionPick, matchJobOrders, useSalesOrders } from '../../lib/useS
 import { formatQty, type StockRow } from '../../lib/types'
 import type { MovementConfig } from './configs'
 import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { CHECK_SELECT, CheckBadge, SOURCE_STYLE, WithdrawalSource, withdrawalSource, type CheckInfo } from '../withdraw/withdrawalLabels'
 
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD in local time
 
@@ -42,33 +43,6 @@ interface RecentRow {
   /** Received only: a row made from a split operation rather than a Received entry. */
   split?: { auto: boolean; jobOrder: string | null; toCustomer: number; toStock: number }
   [field: string]: unknown
-}
-
-/**
- * How a withdrawal was made, from its remarks: the automation writes "Auto from Sales Orders",
- * and "Auto from Sales Orders — <Job Order>" when it split a wider roll for the order.
- * Anything else was entered by a person; its own remark (if any) is kept as the note.
- */
-function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto split' | 'Manual'; note: string } {
-  const text = String(remarks ?? '').trim()
-  if (text.startsWith(AUTO_REMARK)) return { label: text.slice(AUTO_REMARK.length).trim() ? 'Auto split' : 'Auto', note: '' }
-  return { label: 'Manual', note: text }
-}
-
-const SOURCE_STYLE = {
-  Auto: 'bg-blue-50 text-blue-700',
-  'Auto split': 'bg-violet-50 text-violet-700',
-  Manual: 'bg-slate-100 text-slate-700',
-}
-
-function WithdrawalSource({ remarks }: { remarks: unknown }) {
-  const { label, note } = withdrawalSource(remarks)
-  return (
-    <span className="whitespace-nowrap">
-      <span className={`badge ${SOURCE_STYLE[label]}`}>{label}</span>
-      {note && <span className="ml-2 whitespace-normal text-slate-600">{note}</span>}
-    </span>
-  )
 }
 
 interface SplitOperation {
@@ -232,9 +206,16 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const loadRecent = useCallback(async () => {
     if (config.showCatalog || year === undefined) return
     // Voided entries drop off this list; they stay in the item's history in Stocks.
-    const query = supabase.from(config.table).select('*, item:items(item_code, description, width, width_unit, length, length_unit)').is('voided_at', null)
-    const { data } = await (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
-    let rows = (data as RecentRow[]) ?? []
+    // Withdraw also shows whether each entry was checked against its withdrawal slip.
+    const base = '*, item:items(item_code, description, width, width_unit, length, length_unit)'
+    const fetchRows = (columns: string) => {
+      const query = supabase.from(config.table).select(columns).is('voided_at', null)
+      return (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
+    }
+    let res = await fetchRows(showsBalance ? `${base}, ${CHECK_SELECT}` : base)
+    // Before migration 0034 is run the check columns don't exist yet: show the list without them.
+    if (res.error && showsBalance) res = await fetchRows(base)
+    let rows = (res.data as unknown as RecentRow[]) ?? []
     // Received also lists the rolls made by splits (Stocks counts them as Received), so it's
     // clear where they came from. They're voided from Split & Withdraw, not here.
     if (config.table === 'receipts') {
@@ -587,6 +568,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                   {config.fields.map((f) => (
                     <th key={f.name}>{f.label}</th>
                   ))}
+                  {showsBalance && <th>Check</th>}
                   <th />
                 </tr>
               </thead>
@@ -617,6 +599,11 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                         )}
                       </td>
                     ))}
+                    {showsBalance && (
+                      <td>
+                        <CheckBadge row={r as CheckInfo} />
+                      </td>
+                    )}
                     <td className="text-right whitespace-nowrap no-underline">
                       {isAdmin && !r.split && (
                         <button className="text-xs text-red-600 underline" onClick={() => voidEntry(r)}>
@@ -628,7 +615,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                 ))}
                 {visibleRecent.length === 0 && (
                   <tr>
-                    <td colSpan={8 + config.fields.length + (showsBalance ? 1 : 0)} className="text-center text-slate-400 py-6">
+                    <td colSpan={8 + config.fields.length + (showsBalance ? 2 : 0)} className="text-center text-slate-400 py-6">
                       {recent.length === 0 ? 'No entries yet.' : 'No entries match that filter.'}
                     </td>
                   </tr>
