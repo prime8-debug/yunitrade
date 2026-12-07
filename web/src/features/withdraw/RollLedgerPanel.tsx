@@ -72,6 +72,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const [date, setDate] = useKeptState(`${k}.date`, today)
   const [qty, setQty] = useKeptState(`${k}.qty`, '')
   const qtyRef = useRef<HTMLInputElement>(null)
+  const newRollNoRef = useRef<HTMLInputElement>(null)
   const [customer, setCustomer] = useKeptState(`${k}.customer`, '')
   const [withdrawalNo, setWithdrawalNo] = useKeptState(`${k}.withdrawalNo`, '')
   const remarksRef = useRef<HTMLInputElement>(null)
@@ -274,12 +275,14 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
                 setNewItem(item)
                 // Width defaults to the item's catalog width; change it if this roll differs.
                 if (config.hasWidth || config.hasSize) setNewWidth(item?.width != null ? String(item.width) : '')
+                // Next step is the Roll No., so jump there once an item is picked.
+                if (item) setTimeout(() => newRollNoRef.current?.focus(), 0)
               }}
             />
           </div>
           <label>
             <span className="label">Roll No.</span>
-            <input className="input max-w-xs" value={newRollNo} onChange={(e) => setNewRollNo(e.target.value)} />
+            <input ref={newRollNoRef} className="input max-w-xs" value={newRollNo} onChange={(e) => setNewRollNo(e.target.value)} />
           </label>
           {config.hasWidth && (
             <label>
