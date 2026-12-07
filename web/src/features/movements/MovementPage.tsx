@@ -71,7 +71,7 @@ async function loadSplitRows(year: StockYear | null): Promise<RecentRow[]> {
         'output:items!inventory_operations_output_item_id_fkey(item_code, description, width, width_unit, length, length_unit)',
     )
     .is('voided_at', null)
-  const { data, error } = await (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
+  const { data, error } = await (year ? query.or(yearFilter(year)) : query).order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(50)
   if (error) return []
   return ((data as unknown as SplitOperation[]) ?? []).map((op) => ({
     id: `split-${op.id}`,
@@ -224,7 +224,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     const fetchRows = (columns: string) => {
       const query = supabase.from(config.table).select(columns).is('voided_at', null)
       const scoped = recentItem ? query.eq('item_id', recentItem.id) : query
-      return (year ? scoped.or(yearFilter(year)) : scoped).order('created_at', { ascending: false }).limit(recentItem ? 500 : 50)
+      return (year ? scoped.or(yearFilter(year)) : scoped).order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(recentItem ? 500 : 50)
     }
     let res = await fetchRows(showsBalance ? `${base}, ${CHECK_SELECT}` : base)
     // Before migration 0034 is run the check columns don't exist yet: show the list without them.
@@ -234,7 +234,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     // clear where they came from. They're voided from Split & Withdraw, not here.
     if (config.table === 'receipts' && !recentItem) {
       rows = [...rows, ...(await loadSplitRows(year))]
-        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+        .sort((a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || String(b.created_at).localeCompare(String(a.created_at)))
         .slice(0, 50)
     }
     setRecent(rows)
