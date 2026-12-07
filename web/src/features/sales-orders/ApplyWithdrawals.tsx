@@ -6,6 +6,7 @@ import { AUTO_START_KEY, LOOKUP_URL_KEY, SALES_EXCLUDED_KEY, SIZE_EXCEPTIONS_KEY
 import { loadSalesHandover, withoutHandedOver, type SalesHandover } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
 import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
 import { useKeptState } from '../../lib/useKeptState'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 
 const REMARK = 'From Sales Orders'
 
@@ -37,6 +38,8 @@ export function ApplyWithdrawals() {
   const [withdrawn, setWithdrawn] = useState<Map<string, number>>(new Map())
   const [hideDone, setHideDone] = useKeptState('apply.hideDone', true)
   const [from, setFrom] = useKeptState('apply.from', today)
+  const [query, setQuery] = useKeptState('apply.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('apply.picked', null)
   const [to, setTo] = useState(today)
   const [itemChoice, setItemChoice] = useState<Record<string, string>>({})
   const [coreChoice, setCoreChoice] = useState<Record<string, string>>({})
@@ -117,9 +120,16 @@ export function ApplyWithdrawals() {
     () => buildPlan({ orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions }),
     [orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions],
   )
-  const toPost = plan.filter((p) => p.state === 'ready' && !excluded.has(p.order.key))
+  // The filter narrows both the list and what Post sends, so only what you see is posted.
+  const matches = (p: PlanRow) => {
+    if (picked) return sameCode(p.order.itemId, picked)
+    const q = query.trim().toLowerCase()
+    return !q || [p.order.date, p.order.jobOrder, p.order.customer, p.order.itemId, p.order.itemDescription].join(' ').toLowerCase().includes(q)
+  }
+  const options = useMemo(() => filterOptions(plan.map((p) => p.order), (o) => o.itemId, (o) => o.itemDescription), [plan])
+  const toPost = plan.filter((p) => p.state === 'ready' && !excluded.has(p.order.key) && matches(p))
   const count = (state: PlanRow['state']) => plan.filter((p) => p.state === state).length
-  const shown = hideDone ? plan.filter((p) => p.state !== 'done') : plan
+  const shown = plan.filter((p) => (!hideDone || p.state !== 'done') && matches(p))
 
   function changeRange(nextFrom: string, nextTo: string) {
     setFrom(nextFrom)
@@ -263,6 +273,22 @@ export function ApplyWithdrawals() {
         </button>
       </div>
 
+      <div className="mb-2 flex items-center gap-2">
+        <FilterInput placeholder="Filter by date, job order, customer, item…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!query && !picked}
+          onClick={() => {
+            setQuery('')
+            setPicked(null)
+          }}
+        >
+          Clear
+        </button>
+        {(query || picked) && <span className="text-xs text-slate-500">Post only sends the rows shown.</span>}
+      </div>
+
       {(error || sheetError) && <p className="text-sm text-red-600 mb-2">{error ?? sheetError}</p>}
       {message && <p className="text-sm text-green-700 mb-2">{message}</p>}
 
@@ -354,7 +380,7 @@ export function ApplyWithdrawals() {
             {shown.length === 0 && (
               <tr>
                 <td colSpan={11} className="text-center text-slate-400 py-6">
-                  {busy ? 'Loading…' : from > to ? 'The To date is before the From date.' : plan.length ? 'Everything for these dates is already withdrawn.' : 'No lookup items in the sales orders for these dates.'}
+                  {busy ? 'Loading…' : (query || picked) && plan.length ? 'No rows match that filter.' : from > to ? 'The To date is before the From date.' : plan.length ? 'Everything for these dates is already withdrawn.' : 'No lookup items in the sales orders for these dates.'}
                 </td>
               </tr>
             )}
