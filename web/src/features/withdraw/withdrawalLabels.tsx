@@ -1,12 +1,15 @@
 import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { MICHAEL_REMARK } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
 
 /**
  * How a withdrawal was made, from its remarks: the automation writes "Auto from Sales Orders",
  * and "Auto from Sales Orders — <Job Order>" when it split a wider roll for the order.
+ * The WITHDRAWAL MICHAEL sheet writes "Auto from Withdrawal Michael" (plus its slip numbers).
  * Anything else was entered by a person; its own remark (if any) is kept as the note.
  */
-export function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto split' | 'Manual'; note: string } {
+export function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto split' | 'Auto (Michael)' | 'Manual'; note: string } {
   const text = String(remarks ?? '').trim()
+  if (text.startsWith(MICHAEL_REMARK)) return { label: 'Auto (Michael)', note: text.slice(MICHAEL_REMARK.length).replace(/^s*—s*/, '') }
   if (text.startsWith(AUTO_REMARK)) return { label: text.slice(AUTO_REMARK.length).trim() ? 'Auto split' : 'Auto', note: '' }
   return { label: 'Manual', note: text }
 }
@@ -14,6 +17,7 @@ export function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto spli
 export const SOURCE_STYLE = {
   Auto: 'bg-blue-50 text-blue-700',
   'Auto split': 'bg-violet-50 text-violet-700',
+  'Auto (Michael)': 'bg-teal-50 text-teal-700',
   Manual: 'bg-slate-100 text-slate-700',
 }
 

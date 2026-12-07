@@ -3,7 +3,7 @@ import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty } from '../../lib/types'
 import { useRealtime } from '../../lib/useRealtime'
 import { yearFilter } from '../../lib/useStockYear'
-import { AUTO_ENABLED_KEY, AUTO_REMARK, AUTO_START_KEY, type RunDetail } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { AUTO_ENABLED_KEY, AUTO_REMARK, AUTO_START_KEY, DEFAULT_SALES_EXCLUDED, SALES_EXCLUDED_KEY, type RunDetail } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 
 const STALE_MINUTES = 15
 
@@ -39,6 +39,7 @@ export function AutoWithdrawals() {
   const [start, setStart] = useState('')
   const [clearDate, setClearDate] = useState('')
   const [enabled, setEnabled] = useState(false)
+  const [excludedText, setExcludedText] = useState('')
   const [year, setYear] = useState<YearRow | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [openDetail, setOpenDetail] = useState<{ runId: number; kind: RunDetail['kind'] } | null>(null)
@@ -60,8 +61,14 @@ export function AutoWithdrawals() {
       // Auto splits add " — <Job Order>" after the remark.
       .like('remarks', `${AUTO_REMARK}%`)
       .is('voided_at', null)
+    // Sales runs only (Michael's sheet has its own tab). Before migration 0035 there's no source column.
+    const salesRuns = async () => {
+      const runs = () => supabase.from('auto_withdrawal_runs').select('*').order('ran_at', { ascending: false }).limit(10)
+      const res = await runs().eq('source', 'sales')
+      return res.error && /source/i.test(res.error.message) ? runs() : res
+    }
     const [runRes, postRes] = await Promise.all([
-      supabase.from('auto_withdrawal_runs').select('*').order('ran_at', { ascending: false }).limit(10),
+      salesRuns(),
       (currentYear ? postQuery.or(yearFilter(currentYear)) : postQuery).order('created_at', { ascending: false }).limit(30),
     ])
     const failed = runRes.error ?? postRes.error
@@ -72,10 +79,18 @@ export function AutoWithdrawals() {
   }, [])
 
   const loadSettings = useCallback(async () => {
-    const { data, error } = await supabase.from('app_settings').select('key, value').in('key', [AUTO_ENABLED_KEY, AUTO_START_KEY])
+    const { data, error } = await supabase.from('app_settings').select('key, value').in('key', [AUTO_ENABLED_KEY, AUTO_START_KEY, SALES_EXCLUDED_KEY])
     if (error) setError(errorMessage(error))
     setStart(data?.find((s) => s.key === AUTO_START_KEY)?.value ?? '')
     setEnabled(data?.find((s) => s.key === AUTO_ENABLED_KEY)?.value === 'true')
+    let excluded: string[] = DEFAULT_SALES_EXCLUDED
+    try {
+      const saved = JSON.parse(data?.find((s) => s.key === SALES_EXCLUDED_KEY)?.value || 'null')
+      if (Array.isArray(saved)) excluded = saved.map(String)
+    } catch {
+      // keep the default
+    }
+    setExcludedText(excluded.join('\n'))
     setLoading(false)
   }, [])
 
@@ -100,6 +115,18 @@ export function AutoWithdrawals() {
     setError(null)
     setEnabled(nextEnabled)
     setMessage(nextEnabled ? `On: orders dated ${start} onward post automatically.` : 'Automatic withdrawals are off.')
+  }
+
+  async function saveExcluded() {
+    const list = [...new Set(excludedText.split(/[\n,]/).map((c) => c.trim()).filter(Boolean))]
+    setBusy(true)
+    setMessage(null)
+    const { error } = await supabase.from('app_settings').upsert({ key: SALES_EXCLUDED_KEY, value: JSON.stringify(list), updated_at: new Date().toISOString() })
+    setBusy(false)
+    if (error) return setError(errorMessage(error))
+    setError(null)
+    setExcludedText(list.join('\n'))
+    setMessage(`Saved: ${list.length} Item IDs are never withdrawn from sales orders.`)
   }
 
   async function clearYear() {
@@ -203,6 +230,18 @@ export function AutoWithdrawals() {
         ) : (
           <p className="text-xs text-slate-400">Last run {new Date(lastRun.ran_at).toLocaleString()}</p>
         )}
+      </section>
+
+      <section className="card p-5 space-y-3 max-w-3xl">
+        <h2 className="font-semibold">Not withdrawn from sales orders</h2>
+        <p className="text-sm text-slate-600">
+          Sales orders for these Item IDs (as written in the Sales Order sheet) are never withdrawn, automatically or in Apply Withdrawals.
+          One per line.
+        </p>
+        <textarea className="input font-mono text-xs h-48" value={excludedText} onChange={(e) => setExcludedText(e.target.value)} />
+        <button className="btn-secondary" disabled={busy} onClick={saveExcluded}>
+          Save list
+        </button>
       </section>
 
       <section className="card p-5 space-y-3 max-w-3xl">

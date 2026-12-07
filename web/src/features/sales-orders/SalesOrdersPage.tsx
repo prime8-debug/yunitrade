@@ -4,18 +4,20 @@ import { formatQty } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
 import { ApplyWithdrawals } from './ApplyWithdrawals'
 import { AutoWithdrawals } from './AutoWithdrawals'
+import { MichaelWithdrawals } from './MichaelWithdrawals'
 import { SizeExceptions } from './SizeExceptions'
 
 const SETTING_KEY = 'sales_sheet_csv_url'
 const PAGE_SIZE = 200
 
-type SubTab = 'orders' | 'apply' | 'exceptions' | 'auto'
+type SubTab = 'orders' | 'apply' | 'exceptions' | 'auto' | 'michael'
 
 const TABS: { id: SubTab; label: string }[] = [
   { id: 'orders', label: 'Sales Orders' },
   { id: 'apply', label: 'Apply Withdrawals' },
   { id: 'exceptions', label: 'Size Exceptions' },
   { id: 'auto', label: 'Automation' },
+  { id: 'michael', label: "Michael's Sheet" },
 ]
 
 /** ADMIN-only, read-only view of the Sales Order Google Sheet (via its "Publish to web" CSV link). */
@@ -106,7 +108,7 @@ export function SalesOrdersPage() {
         ))}
       </div>
 
-      {tab === 'apply' ? <ApplyWithdrawals /> : tab === 'exceptions' ? <SizeExceptions /> : tab === 'auto' ? <AutoWithdrawals /> : (
+      {tab === 'apply' ? <ApplyWithdrawals /> : tab === 'exceptions' ? <SizeExceptions /> : tab === 'auto' ? <AutoWithdrawals /> : tab === 'michael' ? <MichaelWithdrawals /> : (
       <div>
         <div className="flex flex-wrap items-center gap-3 mb-2">
           <input

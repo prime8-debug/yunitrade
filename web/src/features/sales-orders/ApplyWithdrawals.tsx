@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty, type StockRow } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
-import { AUTO_START_KEY, LOOKUP_URL_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { AUTO_START_KEY, LOOKUP_URL_KEY, SALES_EXCLUDED_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn, salesExcludedIds, withoutExcluded } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { loadSalesHandover, withoutHandedOver, type SalesHandover } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
 import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
 
 const REMARK = 'From Sales Orders'
@@ -19,7 +20,12 @@ const STATE_STYLE: Record<PlanRow['state'], string> = {
 
 /** Turns a date range of sales orders into withdrawals, after a review. ADMIN-only (inside Sales Orders). */
 export function ApplyWithdrawals() {
-  const { orders, loading: sheetLoading, error: sheetError } = useSalesOrdersState()
+  const { orders: sheetOrders, loading: sheetLoading, error: sheetError } = useSalesOrdersState()
+  // Item IDs handed over to the WITHDRAWAL MICHAEL sheet are withdrawn there, not here.
+  const [handover, setHandover] = useState<SalesHandover | null>(null)
+  // …and Item IDs excluded from Sales in Automation aren't withdrawn from sales orders at all.
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set())
+  const orders = useMemo(() => withoutExcluded(withoutHandedOver(sheetOrders, handover), excludedIds), [sheetOrders, handover, excludedIds])
   const [url, setUrl] = useState<string | null | undefined>(undefined)
   const [editingUrl, setEditingUrl] = useState(false)
   const [urlDraft, setUrlDraft] = useState('')
@@ -51,15 +57,25 @@ export function ApplyWithdrawals() {
     supabase
       .from('app_settings')
       .select('key, value')
-      .in('key', [LOOKUP_URL_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY])
+      .in('key', [LOOKUP_URL_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY, SALES_EXCLUDED_KEY])
       .then(({ data, error }) => {
         if (error) setError(errorMessage(error))
         setUrl(data?.find((s) => s.key === LOOKUP_URL_KEY)?.value || null)
         setSizeExceptions(parseSizeExceptions(data?.find((s) => s.key === SIZE_EXCEPTIONS_KEY)?.value))
+        setExcludedIds(salesExcludedIds(data?.find((s) => s.key === SALES_EXCLUDED_KEY)?.value))
         // With automation set up, what's left to review is everything since it started.
         const start = data?.find((s) => s.key === AUTO_START_KEY)?.value
         if (start && start < today()) setFrom(start)
       })
+  }, [])
+
+  useEffect(() => {
+    const fetchText = async (u: string) => {
+      const res = await fetch(u, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`Google Sheets returned ${res.status} — is ITEMCODE MICHAEL still published to the web?`)
+      return res.text()
+    }
+    loadSalesHandover(supabase, fetchText).then(setHandover, (e) => setError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   const rangeJobOrders = useMemo(

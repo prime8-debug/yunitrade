@@ -1,0 +1,371 @@
+import { parseCsv } from './csv.ts'
+import type { Db, RunDetail, RunResult } from './autoWithdrawals.ts'
+import type { PlanItem } from './salesWithdrawals.ts'
+
+/**
+ * Automatic withdrawals from the warehouse's own log, the "WITHDRAWAL MICHAEL" tab.
+ * Only item codes on the "ITEMCODE MICHAEL" tab (column A) are handled;
+ * the code in column O must be an item code in Items. Width G, Length H and Quantity J are copied as-is.
+ */
+export const MICHAEL_REMARK = 'Auto from Withdrawal Michael'
+export const MICHAEL_ITEMS_URL_KEY = 'michael_items_csv_url'
+export const MICHAEL_WITHDRAWALS_URL_KEY = 'michael_withdrawals_csv_url'
+export const MICHAEL_ENABLED_KEY = 'michael_auto_enabled'
+export const MICHAEL_START_KEY = 'michael_auto_start'
+export const MICHAEL_KEYS = [MICHAEL_ITEMS_URL_KEY, MICHAEL_WITHDRAWALS_URL_KEY, MICHAEL_ENABLED_KEY, MICHAEL_START_KEY]
+/** Category given to items added from ITEMCODE MICHAEL. */
+export const MICHAEL_CATEGORY = 'Michael'
+
+
+const MAX_POSTS_PER_RUN = 100
+const BATCH_SIZE = 300
+
+const upper = (s: string) => (s ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
+
+// Columns of WITHDRAWAL MICHAEL (A = 0).
+const COL = { date: 0, withdrawalNo: 1, destination: 2, sku: 3, width: 6, length: 7, quantity: 9, salesOrder: 11, customer: 13, itemCode: 14 }
+
+export interface MichaelRow {
+  /** Row number in the sheet, for messages. */
+  line: number
+  date: string
+  withdrawalNo: string
+  destination: string
+  sku: string
+  width: number | null
+  widthUnit: string | null
+  length: number | null
+  lengthUnit: string | null
+  quantityText: string
+  salesOrder: string
+  customer: string
+  itemCode: string
+}
+
+export interface MichaelSettings {
+  itemsUrl: string | null
+  withdrawalsUrl: string | null
+  enabled: boolean
+  start: string | null
+}
+
+export function parseMichaelSettings(rows: { key: string; value: string }[]): MichaelSettings {
+  const get = (k: string) => rows.find((r) => r.key === k)?.value || null
+  return {
+    itemsUrl: get(MICHAEL_ITEMS_URL_KEY),
+    withdrawalsUrl: get(MICHAEL_WITHDRAWALS_URL_KEY),
+    enabled: get(MICHAEL_ENABLED_KEY) === 'true',
+    start: get(MICHAEL_START_KEY),
+  }
+}
+
+export async function loadMichaelSettings(db: Db): Promise<MichaelSettings> {
+  const { data, error } = await db.from('app_settings').select('key, value').in('key', MICHAEL_KEYS)
+  if (error) throw new Error(error.message)
+  return parseMichaelSettings(data ?? [])
+}
+
+/** ITEMCODE MICHAEL: the item codes in column A, under a header row. */
+export function toMichaelItems(text: string): string[] {
+  const seen = new Set<string>()
+  const codes: string[] = []
+  for (const r of parseCsv(text).slice(1)) {
+    const code = (r[0] ?? '').trim()
+    if (code && !seen.has(upper(code))) {
+      seen.add(upper(code))
+      codes.push(code)
+    }
+  }
+  return codes
+}
+
+/** "3/11/2026" (or "2026-03-11") → "2026-03-11"; anything else → ''. */
+function isoDate(value: string): string {
+  const v = value.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v
+  const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : ''
+}
+
+function toNumber(value: string): number | null {
+  const v = value.trim().replace(/,/g, '')
+  if (!v) return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+/** Units from the SKU's size part: "…-W2-1.07M500M-…" → m, m; "24in36in" → in, in; "60cm100M" → cm, m. */
+function skuUnits(sku: string): { width: string | null; length: string | null } {
+  for (const part of sku.split('-')) {
+    const m = part.match(/^\d*\.?\d+([a-z]+)\d*\.?\d+([a-z]+)$/i)
+    if (m) return { width: m[1].toLowerCase(), length: m[2].toLowerCase() }
+  }
+  return { width: null, length: null }
+}
+
+export function toMichaelRows(text: string): MichaelRow[] {
+  const cell = (r: string[], i: number) => (r[i] ?? '').trim()
+  const rows: MichaelRow[] = []
+  parseCsv(text).forEach((r, n) => {
+    const date = isoDate(cell(r, COL.date))
+    const itemCode = cell(r, COL.itemCode)
+    if (!date || !itemCode) return // header rows, blank rows, rows still being typed
+    const sku = cell(r, COL.sku)
+    const units = skuUnits(sku)
+    rows.push({
+      line: n + 1,
+      date,
+      withdrawalNo: cell(r, COL.withdrawalNo),
+      destination: cell(r, COL.destination),
+      sku,
+      width: toNumber(cell(r, COL.width)),
+      widthUnit: units.width,
+      length: toNumber(cell(r, COL.length)),
+      lengthUnit: units.length,
+      quantityText: cell(r, COL.quantity),
+      salesOrder: cell(r, COL.salesOrder),
+      customer: cell(r, COL.customer),
+      itemCode,
+    })
+  })
+  return rows
+}
+
+const sizeKey = (n: number | null | undefined) => (n == null ? '' : String(Number(n)))
+
+/** Withdrawal No. + item + size → what's already withdrawn for it. */
+export function michaelPostedKey(withdrawalNo: string, itemId: string, width: number | null, length: number | null) {
+  return `${upper(withdrawalNo)}|${itemId}|${sizeKey(width)}|${sizeKey(length)}`
+}
+
+export interface MichaelPlanRow {
+  key: string
+  /** The Sales Order No. (column L), or the Withdrawal No. (column B) when L is blank. Saved as the withdrawal's Withdrawal No. */
+  ref: string
+  itemCode: string
+  item: PlanItem | null
+  /** Latest date among its rows. */
+  date: string
+  customer: string
+  width: number | null
+  widthUnit: string | null
+  length: number | null
+  lengthUnit: string | null
+  /** Total in the sheet for this order, item and size. */
+  sheetQuantity: number
+  /** Already withdrawn for it. */
+  posted: number
+  /** What a post adds now: sheetQuantity − posted. */
+  quantity: number
+  /** Withdrawal Nos. (column B) of its rows. */
+  slips: string[]
+  lines: number[]
+  /** ready = can post; blocked = can't post yet; done = already withdrawn; changed = sheet is now less than what was withdrawn */
+  state: 'ready' | 'blocked' | 'done' | 'changed'
+  note: string
+}
+
+export interface MichaelPlanInput {
+  rows: MichaelRow[]
+  codes: string[]
+  from: string
+  to: string
+  items: PlanItem[]
+  posted: Map<string, number>
+}
+
+const round = (n: number) => Math.round(n * 1e6) / 1e6
+
+/**
+ * Michael logs each roll taken as its own row, so the rows for one order, item and size are added up
+ * and compared with what's already withdrawn: only the difference posts. A roll added to the order
+ * later posts on its own; a total that went down is left for a person to void and re-post.
+ */
+export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
+  const { rows, from, to, items, posted } = input
+  const codes = new Set(input.codes.map(upper))
+  const itemByCode = new Map(items.map((i) => [upper(i.item_code), i]))
+  const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
+  const plan: MichaelPlanRow[] = []
+  const groups = new Map<string, MichaelPlanRow>()
+
+  const inRange = rows.filter((r) => r.date >= from && r.date <= to && codes.has(upper(r.itemCode)))
+  for (const r of inRange) {
+    const ref = r.salesOrder || r.withdrawalNo
+    const item = itemByCode.get(upper(r.itemCode)) ?? null
+    const base: MichaelPlanRow = {
+      key: `${upper(ref)}|${upper(r.itemCode)}|${sizeKey(r.width)}|${sizeKey(r.length)}`,
+      ref, itemCode: r.itemCode, item, date: r.date, customer: r.customer,
+      width: r.width, widthUnit: r.widthUnit, length: r.length, lengthUnit: r.lengthUnit,
+      sheetQuantity: 0, posted: 0, quantity: 0, slips: r.withdrawalNo ? [r.withdrawalNo] : [], lines: [r.line],
+      state: 'blocked', note: '',
+    }
+    const quantity = toNumber(r.quantityText)
+    if (!r.quantityText) continue // still being typed
+    if (quantity === null || quantity <= 0) {
+      plan.push({ ...base, key: `line ${r.line}`, note: `Quantity "${r.quantityText}" (row ${r.line}) — enter by hand` })
+      continue
+    }
+    if (!ref) {
+      plan.push({ ...base, key: `line ${r.line}`, sheetQuantity: quantity, note: `No Sales Order No. or Withdrawal No. (row ${r.line})` })
+      continue
+    }
+    const group = groups.get(base.key)
+    if (!group) {
+      groups.set(base.key, { ...base, sheetQuantity: quantity })
+      continue
+    }
+    group.sheetQuantity = round(group.sheetQuantity + quantity)
+    if (r.date > group.date) group.date = r.date
+    if (!group.customer) group.customer = r.customer
+    if (r.withdrawalNo && !group.slips.includes(r.withdrawalNo)) group.slips.push(r.withdrawalNo)
+    group.lines.push(r.line)
+  }
+
+  // Oldest first, so when stock runs short it's the later orders that wait.
+  const ordered = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
+  for (const g of ordered) {
+    if (!g.item) {
+      plan.push({ ...g, quantity: g.sheetQuantity, note: `${g.itemCode} isn't in Items — use "Add missing items"` })
+      continue
+    }
+    const done = posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0
+    const diff = round(g.sheetQuantity - done)
+    const row = { ...g, posted: done, quantity: diff }
+    if (diff === 0) {
+      plan.push({ ...row, state: 'done', note: 'Already withdrawn' })
+      continue
+    }
+    if (diff < 0) {
+      plan.push({ ...row, state: 'changed', note: `Sheet says ${g.sheetQuantity}, withdrawn ${done} — void it to re-post` })
+      continue
+    }
+    const left = stockLeft.get(g.item.item_id) ?? 0
+    if (diff > left) {
+      plan.push({ ...row, state: 'blocked', note: `Not enough stock: ${left} on hand` })
+      continue
+    }
+    stockLeft.set(g.item.item_id, round(left - diff))
+    plan.push({ ...row, state: 'ready', note: done > 0 ? `Adds ${diff} to the ${done} already withdrawn` : '' })
+  }
+  return plan
+}
+
+/** Quantity already withdrawn (not voided), by michaelPostedKey, for these Withdrawal Nos. */
+export async function loadMichaelPosted(db: Db, refs: string[]): Promise<Map<string, number>> {
+  const done = new Map<string, number>()
+  const unique = [...new Set(refs.filter(Boolean))]
+  for (let i = 0; i < unique.length; i += BATCH_SIZE) {
+    const { data, error } = await db
+      .from('withdrawals')
+      .select('withdrawal_no, item_id, width, length, quantity')
+      .in('withdrawal_no', unique.slice(i, i + BATCH_SIZE))
+      .is('voided_at', null)
+    if (error) throw new Error(error.message)
+    for (const w of data ?? []) {
+      const key = michaelPostedKey(w.withdrawal_no, w.item_id, w.width, w.length)
+      done.set(key, round((done.get(key) ?? 0) + Number(w.quantity)))
+    }
+  }
+  return done
+}
+
+/** Arguments of post_michael_withdrawal. p_expected makes a second post of the same rows fail with "Already withdrawn". */
+export function michaelParams(p: MichaelPlanRow, remark: string) {
+  return {
+    p_item_id: p.item!.item_id,
+    p_quantity: p.quantity,
+    p_expected: p.posted,
+    p_entry_date: p.date,
+    p_withdrawal_no: p.ref,
+    p_customer: p.customer || null,
+    p_remarks: p.slips.length ? `${remark} — W# ${p.slips.join(', ')}` : remark,
+    p_width: p.width,
+    p_width_unit: p.widthUnit,
+    p_length: p.length,
+    p_length_unit: p.lengthUnit,
+  }
+}
+
+/** Codes on ITEMCODE MICHAEL (handled here) that aren't in Items yet. */
+export function missingItemCodes(codes: string[], items: { item_code: string }[]) {
+  const have = new Set(items.map((i) => upper(i.item_code)))
+  return codes.filter((c) => !have.has(upper(c)))
+}
+
+export async function addMissingItems(db: Db, codes: string[]): Promise<number> {
+  if (codes.length === 0) return 0
+  const { error } = await db.from('items').insert(codes.map((item_code) => ({ item_code, description: item_code, category: MICHAEL_CATEGORY })))
+  if (error) throw new Error(error.message)
+  return codes.length
+}
+
+/**
+ * From Michael's start date, his codes are withdrawn from his sheet only, so the Sales Orders
+ * automation (and Apply Withdrawals) must skip orders for them. Null while his automation is off.
+ */
+export interface SalesHandover {
+  from: string
+  codes: Set<string>
+}
+
+export async function loadSalesHandover(db: Db, fetchText: (url: string) => Promise<string>): Promise<SalesHandover | null> {
+  const s = await loadMichaelSettings(db)
+  if (!s.enabled || !s.start || !s.itemsUrl) return null
+  const items = toMichaelItems(await fetchText(s.itemsUrl))
+  return { from: s.start, codes: new Set(items.map(upper)) }
+}
+
+/** Sales orders minus those Michael's sheet now handles. */
+export function withoutHandedOver<T extends { itemId: string; date: string }>(orders: T[], handover: SalesHandover | null): T[] {
+  if (!handover) return orders
+  return orders.filter((o) => !(o.date >= handover.from && handover.codes.has(upper(o.itemId))))
+}
+
+function runDetail(kind: RunDetail['kind'], p: MichaelPlanRow, note: string): RunDetail {
+  return { kind, date: p.date, job_order: p.ref, customer: p.customer, item: p.itemCode, quantity: p.quantity, unit: '', note }
+}
+
+/** One run of the job for Michael's sheet: adds new item codes to Items, then posts every ready row. */
+export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => Promise<string>, today: string): Promise<RunResult> {
+  const result: RunResult = { status: 'ok', posted: 0, held: 0, failed: 0, message: null }
+  const s = await loadMichaelSettings(db)
+  if (!s.enabled || !s.start) return { ...result, status: 'off' }
+  if (today < s.start) return { ...result, status: 'waiting', message: `Starts ${s.start}` }
+  if (!s.itemsUrl || !s.withdrawalsUrl) throw new Error("The ITEMCODE MICHAEL or WITHDRAWAL MICHAEL sheet link is missing")
+
+  const [itemList, rows] = await Promise.all([fetchText(s.itemsUrl).then(toMichaelItems), fetchText(s.withdrawalsUrl).then(toMichaelRows)])
+  const codes = itemList
+
+  const { data: allItems, error: itemsError } = await db.from('items').select('item_code')
+  if (itemsError) throw new Error(itemsError.message)
+  const added = await addMissingItems(db, missingItemCodes(codes, allItems ?? []))
+
+  const { data: stock, error: stockError } = await db.from('current_stock').select('*').eq('active', true)
+  if (stockError) throw new Error(stockError.message)
+  const refs = rows.filter((r) => r.date >= s.start! && r.date <= today).map((r) => r.salesOrder || r.withdrawalNo)
+  const posted = await loadMichaelPosted(db, refs)
+  const plan = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted })
+
+  const ready = plan.filter((p) => p.state === 'ready')
+  const held = plan.filter((p) => p.state === 'blocked' || p.state === 'changed')
+  result.held = held.length
+  result.details = held.map((p) => runDetail('review', p, p.note))
+  if (ready.length > MAX_POSTS_PER_RUN) {
+    throw new Error(`${ready.length} rows are ready at once, so nothing was posted. Check the start date and the sheet.`)
+  }
+
+  const failures: string[] = []
+  for (const p of ready) {
+    const { error } = await db.rpc('post_michael_withdrawal', michaelParams(p, MICHAEL_REMARK))
+    if (!error) result.posted++
+    else if (!error.message.startsWith('Already withdrawn')) {
+      result.failed++
+      failures.push(`${p.ref}: ${error.message}`)
+      result.details.push(runDetail('failed', p, error.message))
+    }
+  }
+  const notes = [added ? `Added ${added} item${added === 1 ? '' : 's'} from ITEMCODE MICHAEL` : '', ...failures.slice(0, 5)].filter(Boolean)
+  if (notes.length) result.message = notes.join(' · ')
+  return result
+}

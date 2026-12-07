@@ -1,3 +1,4 @@
+import { loadSalesHandover, withoutHandedOver } from './michaelWithdrawals.ts'
 import { toOrders } from './salesSheet.ts'
 import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
 
@@ -8,6 +9,32 @@ export const AUTO_ENABLED_KEY = 'auto_withdrawal_enabled'
 export const AUTO_START_KEY = 'auto_withdrawal_start'
 /** JSON list of sheet Item IDs withdrawn even without a size / with a size not on the lookup. */
 export const SIZE_EXCEPTIONS_KEY = 'size_exception_item_ids'
+
+/** JSON list of sheet Item IDs the Sales automation never withdraws (Apply Withdrawals skips them too). */
+export const SALES_EXCLUDED_KEY = 'sales_excluded_item_ids'
+/** Used until the list is saved in Automation. Set 2026-12-07. */
+export const DEFAULT_SALES_EXCLUDED = [
+  'BGF', 'BPBBG_HM', 'BPBBG_WB', 'BPBBG_HMG_70', 'BPWBK_HM', 'BPYBK_HM', 'BPYBK_HM_36X24', 'BSF',
+  'CM25', 'CM50', 'DGF', 'DSF', 'DTBBG_HM', 'DTBBG_SPL', 'DEST_VINYL', 'GM25',
+  'HGWBK_HM', 'HGYBK_HM', 'LAMFILM_GLOS', 'LAMFILM_MATT', 'LP_BLU', 'LP_GRN', 'LP_GRN_YBG', 'LP_ORG',
+  'LP_PNK', 'LP_RED', 'LP_YEL', 'PG75WBK_WB_110', 'PG75BBG_CBAT_60', 'PG75WBG_WB_60', 'PG75WBG_REM', 'PG75WBK_CBAT',
+  'PPCLRWG_HM_FH', 'PPCLRWG_HM_SM', 'PP_GLOSS', 'PP_MATTE', 'PPWBK_WB_110', 'PPWBK_WB_60', 'PPWBG_WB_60', 'RPW',
+  'RPY', 'SM25', 'SM50', 'SMSB_100', 'SMSB_50', 'SPBBG_REM', 'SPWBG_REM', 'SPWBK_REM',
+  'SPBBG_HM', 'SPWBG_HM', 'SPWBK', 'SPWBK_RBSE', 'SPYBK_HM', 'SPYBK_HM_220', 'STATVC', 'STATVG',
+  'VB', 'VC25', 'VC40WB', 'VC40YB', 'VC50', 'VF', 'VG_W', 'VG_Y',
+  'VOIDCHRM', 'VOIDSIL', 'VOIDWHT', 'PG75_WBG_HM', 'LAMFILM_GLOS_PR', 'LAMFILM_GLOS_RG', 'PP_CLEAR_WBG_WB', 'SPWBG_WB',
+  'VC40YB_TAIWAN',
+]
+
+/** The saved exclusion list (or the default) → upper-cased sheet Item IDs. */
+export function salesExcludedIds(value: string | null | undefined): Set<string> {
+  return value ? parseSizeExceptions(value) : new Set(DEFAULT_SALES_EXCLUDED.map((s) => s.toUpperCase()))
+}
+
+/** Sales orders the automation and Apply Withdrawals leave alone: excluded Item IDs. */
+export function withoutExcluded<T extends { itemId: string }>(orders: T[], excluded: Set<string>): T[] {
+  return orders.filter((o) => !excluded.has(o.itemId.trim().toUpperCase().replace(/\s+/g, ' ')))
+}
 
 // A normal run posts a handful. Far more than this means a wrong start date or a bad sheet edit.
 export const MAX_POSTS_PER_RUN = 100
@@ -106,7 +133,7 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
   const { data: settingRows, error: settingError } = await db
     .from('app_settings')
     .select('key, value')
-    .in('key', [SALES_URL_KEY, LOOKUP_URL_KEY, AUTO_ENABLED_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY])
+    .in('key', [SALES_URL_KEY, LOOKUP_URL_KEY, AUTO_ENABLED_KEY, AUTO_START_KEY, SIZE_EXCEPTIONS_KEY, SALES_EXCLUDED_KEY])
   if (settingError) throw new Error(settingError.message)
   // deno-lint-ignore no-explicit-any
   const settings = new Map<string, string>((settingRows ?? []).map((s: any) => [s.key, s.value]))
@@ -119,7 +146,13 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
   const lookupUrl = settings.get(LOOKUP_URL_KEY)
   if (!salesUrl || !lookupUrl) throw new Error('The Sales Orders or lookup sheet link is missing')
 
-  const [orders, lookup] = await Promise.all([fetchText(salesUrl).then(toOrders), fetchText(lookupUrl).then(toLookup)])
+  // Item IDs handed over to the WITHDRAWAL MICHAEL sheet are withdrawn there, not from sales orders.
+  const [allOrders, lookup, handover] = await Promise.all([
+    fetchText(salesUrl).then(toOrders),
+    fetchText(lookupUrl).then(toLookup),
+    loadSalesHandover(db, fetchText),
+  ])
+  const orders = withoutExcluded(withoutHandedOver(allOrders, handover), salesExcludedIds(settings.get(SALES_EXCLUDED_KEY)))
   const [{ data: stock, error: stockError }, { data: rollData, error: rollError }] = await Promise.all([
     db.from('current_stock').select('*').eq('active', true),
     db.from('yards_roll_stock').select('roll_id, roll_no, item_id, item_code, active, remaining_yards'),
