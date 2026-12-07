@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { formatSize, type Item } from '../../lib/types'
+import { useKeptState } from '../../lib/useKeptState'
 
 const EMPTY = { item_code: '', description: '', width: '', width_unit: '', length: '', length_unit: '', uom: '', category: '', remarks: '', low_stock_level: '' }
 
@@ -10,7 +11,7 @@ export function ItemsPage() {
   const [items, setItems] = useState<Item[]>([])
   const [form, setForm] = useState(EMPTY)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useKeptState('items.query', '')
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   const load = useCallback(async () => {

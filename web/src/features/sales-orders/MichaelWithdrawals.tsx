@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useKeptState } from '../../lib/useKeptState'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty, type StockRow } from '../../lib/types'
 import { useRealtime } from '../../lib/useRealtime'
@@ -89,8 +90,8 @@ export function MichaelWithdrawals() {
   const [allItemCodes, setAllItemCodes] = useState<ItemSizeRow[]>([])
   const [sizes, setSizes] = useState<Map<string, MichaelItemSize>>(new Map())
   const [posted, setPosted] = useState<Map<string, number>>(new Map())
-  const [from, setFrom] = useState(today)
-  const [hideDone, setHideDone] = useState(true)
+  const [from, setFrom] = useKeptState('michael.from', today)
+  const [hideDone, setHideDone] = useKeptState('michael.hideDone', true)
   const [runs, setRuns] = useState<Run[]>([])
   const [openRun, setOpenRun] = useState<number | null>(null)
   const [posts, setPosts] = useState<Post[]>([])

@@ -1,10 +1,10 @@
-import { useState } from 'react'
 import { WITHDRAW } from '../movements/configs'
 import { MovementPage } from '../movements/MovementPage'
 import { RollLedgerPanel } from './RollLedgerPanel'
 import { PARTIAL, YARDS } from './rollLedgerConfigs'
 import { SplitWithdrawPage } from './SplitWithdrawPage'
 import { VerifyWithdrawalsPage } from './VerifyWithdrawalsPage'
+import { useKeptState } from '../../lib/useKeptState'
 
 type SubTab = 'roll' | 'split' | 'yards' | 'partial' | 'verify'
 
@@ -18,7 +18,7 @@ const TABS: { id: SubTab; label: string }[] = [
 
 /** The Withdraw screen covers three different kinds of stock, each with its own workflow. */
 export function WithdrawPage() {
-  const [tab, setTab] = useState<SubTab>('roll')
+  const [tab, setTab] = useKeptState<SubTab>('withdraw.tab', 'roll')
 
   return (
     <div>

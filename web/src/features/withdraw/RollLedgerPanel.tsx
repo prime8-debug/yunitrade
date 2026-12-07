@@ -6,6 +6,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { isSuggestionPick, matchJobOrders, useSalesOrders } from '../../lib/useSalesOrders'
 import { formatQty, type StockRow } from '../../lib/types'
 import type { RollLedgerConfig } from './rollLedgerConfigs'
+import { useKeptState } from '../../lib/useKeptState'
 
 const today = () => new Date().toLocaleDateString('en-CA')
 
@@ -48,28 +49,29 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const showLatest = !!config.hasWidth && showWithdraw
   const [editing, setEditing] = useState<RollRow | null>(null)
   const [rolls, setRolls] = useState<RollRow[]>([])
-  const [rollQuery, setRollQuery] = useState('')
-  const [coreQuery, setCoreQuery] = useState('')
-  const [listQuery, setListQuery] = useState('')
+  const k = `roll.${config.rollTable}.${mode}`
+  const [rollQuery, setRollQuery] = useKeptState(`${k}.rollQuery`, '')
+  const [coreQuery, setCoreQuery] = useKeptState(`${k}.coreQuery`, '')
+  const [listQuery, setListQuery] = useKeptState(`${k}.listQuery`, '')
 
   // Create-roll form
   const [newItem, setNewItem] = useState<StockRow | null>(null)
-  const [newRollNo, setNewRollNo] = useState('')
-  const [newQty, setNewQty] = useState('')
+  const [newRollNo, setNewRollNo] = useKeptState(`${k}.newRollNo`, '')
+  const [newQty, setNewQty] = useKeptState(`${k}.newQty`, '')
   const [newWidth, setNewWidth] = useState('')
   const [newLength, setNewLength] = useState('')
-  const [newRemarks, setNewRemarks] = useState('')
+  const [newRemarks, setNewRemarks] = useKeptState(`${k}.newRemarks`, '')
   const [creating, setCreating] = useState(false)
   const [createMsg, setCreateMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   // Withdraw form
   const [roll, setRoll] = useState<RollRow | null>(null)
   const [rollSearchOpen, setRollSearchOpen] = useState(false)
-  const [date, setDate] = useState(today)
-  const [qty, setQty] = useState('')
+  const [date, setDate] = useKeptState(`${k}.date`, today)
+  const [qty, setQty] = useKeptState(`${k}.qty`, '')
   const qtyRef = useRef<HTMLInputElement>(null)
-  const [customer, setCustomer] = useState('')
-  const [withdrawalNo, setWithdrawalNo] = useState('')
+  const [customer, setCustomer] = useKeptState(`${k}.customer`, '')
+  const [withdrawalNo, setWithdrawalNo] = useKeptState(`${k}.withdrawalNo`, '')
   const remarksRef = useRef<HTMLInputElement>(null)
   // Withdrawal No. suggests Job Orders from the Sales Orders sheet; picking one fills Customer (same as Roll / PC).
   const salesOrders = useSalesOrders()
@@ -88,7 +90,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const [rollSizes, setRollSizes] = useState<Record<string, RollSize>>({})
   // Withdraw → Yards: each roll's most recent withdrawal, shown in the rolls list.
   const [latestWithdrawals, setLatestWithdrawals] = useState<Record<string, LatestWithdrawal>>({})
-  const [remarks, setRemarks] = useState('')
+  const [remarks, setRemarks] = useKeptState(`${k}.remarks`, '')
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 

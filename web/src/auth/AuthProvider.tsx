@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { clearSalesOrdersCache } from '../lib/useSalesOrders'
+import { clearKeptState } from '../lib/useKeptState'
 import type { Profile } from '../lib/types'
 
 interface AuthState {
@@ -63,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isAdmin: profile?.role === 'ADMIN' && profile.active,
     signOut: async () => {
       await clearSalesOrdersCache()
+      clearKeptState()
       await supabase.auth.signOut()
     },
   }

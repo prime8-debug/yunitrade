@@ -5,6 +5,7 @@ import { useStockYear } from '../../lib/useStockYear'
 import { useSheetUnits } from '../../lib/useSheetUnits'
 import { formatQty, isLowStock, type StockRow } from '../../lib/types'
 import { ItemHistory } from './ItemHistory'
+import { useKeptState } from '../../lib/useKeptState'
 
 /**
  * Stock Coverage = On Hand ÷ Average per Month (same average as its column), to 2 decimals.
@@ -20,8 +21,8 @@ export function StocksPage() {
   const [rows, setRows] = useState<StockRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const [hideZero, setHideZero] = useState(false)
+  const [query, setQuery] = useKeptState('stocks.query', '')
+  const [hideZero, setHideZero] = useKeptState('stocks.hideZero', false)
   const [lowOnly, setLowOnly] = useState(false)
   const [selected, setSelected] = useState<StockRow | null>(null)
 

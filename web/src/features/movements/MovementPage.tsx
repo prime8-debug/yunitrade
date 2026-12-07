@@ -10,6 +10,7 @@ import { formatQty, type StockRow } from '../../lib/types'
 import type { MovementConfig } from './configs'
 import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 import { CHECK_SELECT, CheckBadge, SOURCE_STYLE, WithdrawalSource, withdrawalSource, type CheckInfo } from '../withdraw/withdrawalLabels'
+import { useKeptState, useKeptItem } from '../../lib/useKeptState'
 
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD in local time
 
@@ -160,17 +161,18 @@ async function loadEndingBalances(rows: RecentRow[], year: StockYear | null): Pr
 
 export function MovementPage({ config, hideTitle }: { config: MovementConfig; hideTitle?: boolean }) {
   const { isAdmin } = useAuth()
-  const [item, setItem] = useState<StockRow | null>(null)
-  const [date, setDate] = useState(today)
-  const [quantity, setQuantity] = useState('')
-  const [width, setWidth] = useState('')
-  const [length, setLength] = useState('')
-  const [description, setDescription] = useState('')
-  const [extra, setExtra] = useState<Record<string, string>>({})
+  const k = `movement.${config.table}`
+  const [item, setItem] = useKeptItem(`${k}.item`)
+  const [date, setDate] = useKeptState(`${k}.date`, today)
+  const [quantity, setQuantity] = useKeptState(`${k}.quantity`, '')
+  const [width, setWidth] = useKeptState(`${k}.width`, '')
+  const [length, setLength] = useKeptState(`${k}.length`, '')
+  const [description, setDescription] = useKeptState(`${k}.description`, '')
+  const [extra, setExtra] = useKeptState<Record<string, string>>(`${k}.extra`, {})
   // Withdraw only: open ONE whole roll from main stock into Yards Stock instead of withdrawing it to a customer.
   const canSendToYards = config.table === 'withdrawals'
-  const [toYards, setToYards] = useState(false)
-  const [coreNo, setCoreNo] = useState('')
+  const [toYards, setToYards] = useKeptState(`${k}.toYards`, false)
+  const [coreNo, setCoreNo] = useKeptState(`${k}.coreNo`, '')
   const quantityRef = useRef<HTMLInputElement>(null)
   const coreNoRef = useRef<HTMLInputElement>(null)
   const salesOrders = useSalesOrders()
@@ -184,7 +186,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [recent, setRecent] = useState<RecentRow[]>([])
   const year = useStockYear()
-  const [recentQuery, setRecentQuery] = useState('')
+  const [recentQuery, setRecentQuery] = useKeptState(`${k}.recentQuery`, '')
   // Withdraw: each recent entry's item balance right after that entry (entry id → balance).
   const showsBalance = config.table === 'withdrawals'
   const [balances, setBalances] = useState<Record<string, number>>({})

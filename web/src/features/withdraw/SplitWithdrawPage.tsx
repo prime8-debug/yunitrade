@@ -6,6 +6,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { isSuggestionPick, matchJobOrders, useSalesOrders } from '../../lib/useSalesOrders'
 import { useStockYear, yearFilter } from '../../lib/useStockYear'
 import { formatQty, formatSize, type StockRow } from '../../lib/types'
+import { useKeptState, useKeptItem } from '../../lib/useKeptState'
 
 const today = () => new Date().toLocaleDateString('en-CA')
 
@@ -55,14 +56,14 @@ function deriveOutputCode(sourceCode: string): string | null {
 
 export function SplitWithdrawPage() {
   const { isAdmin } = useAuth()
-  const [source, setSource] = useState<StockRow | null>(null)
-  const [output, setOutput] = useState<StockRow | null>(null)
-  const [sourceQty, setSourceQty] = useState('1')
-  const [customerQty, setCustomerQty] = useState('1')
-  const [date, setDate] = useState(today)
-  const [customer, setCustomer] = useState('')
-  const [withdrawalNo, setWithdrawalNo] = useState('')
-  const [remarks, setRemarks] = useState('')
+  const [source, setSource] = useKeptItem('split.source')
+  const [output, setOutput] = useKeptItem('split.output')
+  const [sourceQty, setSourceQty] = useKeptState('split.sourceQty', '1')
+  const [customerQty, setCustomerQty] = useKeptState('split.customerQty', '1')
+  const [date, setDate] = useKeptState('split.date', today)
+  const [customer, setCustomer] = useKeptState('split.customer', '')
+  const [withdrawalNo, setWithdrawalNo] = useKeptState('split.withdrawalNo', '')
+  const [remarks, setRemarks] = useKeptState('split.remarks', '')
   const remarksRef = useRef<HTMLInputElement>(null)
   // Withdrawal No. suggests Job Orders from the Sales Orders sheet; picking one fills Customer (same as Roll / PC).
   const salesOrders = useSalesOrders()
@@ -79,8 +80,8 @@ export function SplitWithdrawPage() {
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [recent, setRecent] = useState<OperationRow[]>([])
   const year = useStockYear()
-  const [recentQuery, setRecentQuery] = useState('')
-  const [outputAuto, setOutputAuto] = useState(false)
+  const [recentQuery, setRecentQuery] = useKeptState('split.recentQuery', '')
+  const [outputAuto, setOutputAuto] = useKeptState('split.outputAuto', false)
 
   // Auto-fill Output from Source's 24"-wide sibling code. A manual pick (via
   // the picker's own "Change" link) sticks until Source changes again.

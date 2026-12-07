@@ -4,6 +4,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
 import { RollLedgerPanel } from '../withdraw/RollLedgerPanel'
 import { PARTIAL } from '../withdraw/rollLedgerConfigs'
+import { useKeptState } from '../../lib/useKeptState'
 
 interface PartialRow {
   roll_id: string
@@ -27,7 +28,7 @@ const TABS: { id: SubTab; label: string }[] = [
 ]
 
 export function PartialRollsPage() {
-  const [tab, setTab] = useState<SubTab>('stock')
+  const [tab, setTab] = useKeptState<SubTab>('partial.tab', 'stock')
   return (
     <div>
       <h1 className="page-title">Partial Rolls</h1>
@@ -55,8 +56,8 @@ function PartialStockTable() {
   const [rows, setRows] = useState<PartialRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const [hideZero, setHideZero] = useState(false)
+  const [query, setQuery] = useKeptState('partial.query', '')
+  const [hideZero, setHideZero] = useKeptState('partial.hideZero', false)
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('partial_stock_summary').select('*').eq('active', true).order('item_code').order('roll_no')

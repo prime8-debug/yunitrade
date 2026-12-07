@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { errorMessage, supabase } from '../lib/supabase'
 import { useRealtime } from '../lib/useRealtime'
 import { formatQty, formatSize, type StockRow } from '../lib/types'
+import { useKeptState } from '../lib/useKeptState'
 
 interface Props {
   /** Let the Beginning column be typed into directly (see BeginningCell below). */
@@ -16,7 +17,26 @@ interface Props {
  */
 export function ItemsCatalog({ editableBeginning }: Props) {
   const [items, setItems] = useState<StockRow[]>([])
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useKeptState(`catalog.${editableBeginning ? 'beginning' : 'view'}.query`, '')
+  // Beginning is counted as of this date (app setting), whatever day it is typed in.
+  const [countDate, setCountDate] = useState('')
+  const [countDateError, setCountDateError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!editableBeginning) return
+    supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', COUNT_DATE_KEY)
+      .maybeSingle()
+      .then(({ data }) => setCountDate(data?.value ?? ''))
+  }, [editableBeginning])
+  async function saveCountDate(value: string) {
+    setCountDate(value)
+    setCountDateError(null)
+    if (!value) return
+    const { error } = await supabase.from('app_settings').upsert({ key: COUNT_DATE_KEY, value, updated_at: new Date().toISOString() })
+    if (error) setCountDateError(errorMessage(error))
+  }
 
   const load = useCallback(async () => {
     const { data } = await supabase.from('current_stock').select('*').eq('active', true).order('item_code')
@@ -34,6 +54,16 @@ export function ItemsCatalog({ editableBeginning }: Props) {
 
   return (
     <div>
+      {editableBeginning && (
+        <div className="flex flex-wrap items-center gap-2 mb-3 text-sm">
+          <label className="font-medium" htmlFor="count-date">
+            Count date
+          </label>
+          <input id="count-date" className="input w-44" type="date" value={countDate} onChange={(e) => saveCountDate(e.target.value)} />
+          <span className="text-slate-500">Beginning quantities and adjustments are dated on this day, so withdrawals after it count from them.</span>
+          {countDateError && <span className="text-red-600">{countDateError}</span>}
+        </div>
+      )}
       <input className="input w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={(e) => setQuery(e.target.value)} />
       <div className="card overflow-x-auto">
         <table className="table">
@@ -51,7 +81,7 @@ export function ItemsCatalog({ editableBeginning }: Props) {
           <tbody>
             {visible.map((i) =>
               editableBeginning ? (
-                <BeginningRow key={i.item_id} item={i} />
+                <BeginningRow key={i.item_id} item={i} countDate={countDate} />
               ) : (
                 <tr key={i.item_id}>
                   <td className="font-mono font-semibold">{i.item_code}</td>
@@ -78,7 +108,9 @@ export function ItemsCatalog({ editableBeginning }: Props) {
   )
 }
 
-function BeginningRow({ item }: { item: StockRow }) {
+const COUNT_DATE_KEY = 'beginning_count_date'
+
+function BeginningRow({ item, countDate }: { item: StockRow; countDate: string }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -98,6 +130,7 @@ function BeginningRow({ item }: { item: StockRow }) {
         ? await supabase.rpc('post_beginning', {
             p_item_id: item.item_id,
             p_quantity: next,
+            ...(countDate ? { p_entry_date: countDate } : {}),
             p_notes: 'Set via item catalog (Beginning tab)',
           })
         : await (async () => {
@@ -112,6 +145,7 @@ function BeginningRow({ item }: { item: StockRow }) {
               p_item_id: item.item_id,
               p_new_quantity: next,
               p_reason: reason.trim(),
+              ...(countDate ? { p_entry_date: countDate } : {}),
             })
           })()
     setSaving(false)

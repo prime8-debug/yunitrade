@@ -4,6 +4,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
 import { usePoItems } from '../../lib/usePoItems'
 import { isSuggestionPick } from '../../lib/useSalesOrders'
+import { useKeptState } from '../../lib/useKeptState'
 
 export interface RecordField {
   name: string
@@ -82,7 +83,8 @@ function display(f: RecordField, value: unknown) {
 export function RecordsTable({ table, noun, fields, dateField, statusIn, statusNotIn, defaults, actions, readOnlyAdd, emptyText, formRows }: Props) {
   const [rows, setRows] = useState<Row[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [query, setQuery] = useState('')
+  const keyBase = `records.${table}.${(statusIn ?? statusNotIn ?? []).join(',')}`
+  const [query, setQuery] = useKeptState(`${keyBase}.query`, '')
   const [editingId, setEditingId] = useState<string | 'new' | null>(null)
   const [form, setForm] = useState<Record<string, string>>(() => blankForm(fields, defaults))
   const [busy, setBusy] = useState(false)

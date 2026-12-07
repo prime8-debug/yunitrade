@@ -6,6 +6,7 @@ import { ApplyWithdrawals } from './ApplyWithdrawals'
 import { AutoWithdrawals } from './AutoWithdrawals'
 import { MichaelWithdrawals } from './MichaelWithdrawals'
 import { SizeExceptions } from './SizeExceptions'
+import { useKeptState } from '../../lib/useKeptState'
 
 const SETTING_KEY = 'sales_sheet_csv_url'
 const PAGE_SIZE = 200
@@ -22,7 +23,7 @@ const TABS: { id: SubTab; label: string }[] = [
 
 /** ADMIN-only, read-only view of the Sales Order Google Sheet (via its "Publish to web" CSV link). */
 export function SalesOrdersPage() {
-  const [tab, setTab] = useState<SubTab>('orders')
+  const [tab, setTab] = useKeptState<SubTab>('sales.tab', 'orders')
   const [url, setUrl] = useState<string | null | undefined>(undefined) // undefined = still loading the setting
   const [editingUrl, setEditingUrl] = useState(false)
   const [urlDraft, setUrlDraft] = useState('')
@@ -31,7 +32,7 @@ export function SalesOrdersPage() {
   const { orders, loading, loadedAt, error: sheetError } = useSalesOrdersState()
   const [settingError, setSettingError] = useState<string | null>(null)
   const error = settingError ?? sheetError
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useKeptState('sales.query', '')
   const [shown, setShown] = useState(PAGE_SIZE)
 
   const loadSetting = useCallback(async () => {

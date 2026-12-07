@@ -5,6 +5,7 @@ import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrder
 import { AUTO_START_KEY, LOOKUP_URL_KEY, SALES_EXCLUDED_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn, salesExcludedIds, withoutExcluded } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 import { loadSalesHandover, withoutHandedOver, type SalesHandover } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
 import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
+import { useKeptState } from '../../lib/useKeptState'
 
 const REMARK = 'From Sales Orders'
 
@@ -34,8 +35,8 @@ export function ApplyWithdrawals() {
   const [items, setItems] = useState<StockRow[]>([])
   const [rolls, setRolls] = useState<YardsRoll[]>([])
   const [withdrawn, setWithdrawn] = useState<Map<string, number>>(new Map())
-  const [hideDone, setHideDone] = useState(true)
-  const [from, setFrom] = useState(today)
+  const [hideDone, setHideDone] = useKeptState('apply.hideDone', true)
+  const [from, setFrom] = useKeptState('apply.from', today)
   const [to, setTo] = useState(today)
   const [itemChoice, setItemChoice] = useState<Record<string, string>>({})
   const [coreChoice, setCoreChoice] = useState<Record<string, string>>({})

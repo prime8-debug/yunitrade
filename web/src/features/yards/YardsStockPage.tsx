@@ -4,6 +4,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
 import { RollLedgerPanel } from '../withdraw/RollLedgerPanel'
 import { YARDS } from '../withdraw/rollLedgerConfigs'
+import { useKeptState } from '../../lib/useKeptState'
 
 interface YardsRow {
   roll_id: string
@@ -25,7 +26,7 @@ const TABS: { id: SubTab; label: string }[] = [
 ]
 
 export function YardsStockPage() {
-  const [tab, setTab] = useState<SubTab>('stock')
+  const [tab, setTab] = useKeptState<SubTab>('yards.tab', 'stock')
   return (
     <div>
       <h1 className="page-title">Yards Stock</h1>
@@ -53,8 +54,8 @@ function YardsStockTable() {
   const [rows, setRows] = useState<YardsRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const [hideZero, setHideZero] = useState(false)
+  const [query, setQuery] = useKeptState('yards.query', '')
+  const [hideZero, setHideZero] = useKeptState('yards.hideZero', false)
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('yards_stock_summary').select('*').eq('active', true).order('item_code').order('core_no')

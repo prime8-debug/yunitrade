@@ -5,6 +5,7 @@ import { useRealtime } from '../../lib/useRealtime'
 import { useStockYear, yearFilter } from '../../lib/useStockYear'
 import { formatQty } from '../../lib/types'
 import { CHECK_SELECT, CheckBadge, WithdrawalSource, withdrawalSource, type CheckInfo, type CheckStatus } from './withdrawalLabels'
+import { useKeptState } from '../../lib/useKeptState'
 
 interface Row extends CheckInfo {
   id: string
@@ -43,11 +44,11 @@ function size(r: Row) {
 export function VerifyWithdrawalsPage() {
   const { isAdmin } = useAuth()
   const year = useStockYear()
-  const [view, setView] = useState<CheckStatus>('unchecked')
+  const [view, setView] = useKeptState<CheckStatus>('verify.view', 'unchecked')
   const [rows, setRows] = useState<Row[]>([])
   const [counts, setCounts] = useState<Partial<Record<CheckStatus, number>>>({})
   const [loading, setLoading] = useState(true)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useKeptState('verify.query', '')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
