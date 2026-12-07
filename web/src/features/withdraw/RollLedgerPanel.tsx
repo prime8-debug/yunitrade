@@ -73,6 +73,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const [qty, setQty] = useKeptState(`${k}.qty`, '')
   const qtyRef = useRef<HTMLInputElement>(null)
   const newRollNoRef = useRef<HTMLInputElement>(null)
+  const newQtyRef = useRef<HTMLInputElement>(null)
   const [customer, setCustomer] = useKeptState(`${k}.customer`, '')
   const [withdrawalNo, setWithdrawalNo] = useKeptState(`${k}.withdrawalNo`, '')
   const remarksRef = useRef<HTMLInputElement>(null)
@@ -282,7 +283,19 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
           </div>
           <label>
             <span className="label">Roll No.</span>
-            <input ref={newRollNoRef} className="input max-w-xs" value={newRollNo} onChange={(e) => setNewRollNo(e.target.value)} />
+            <input
+              ref={newRollNoRef}
+              className="input max-w-xs"
+              value={newRollNo}
+              onChange={(e) => setNewRollNo(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter goes on to the quantity (Yards) instead of saving the roll.
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  newQtyRef.current?.focus()
+                }
+              }}
+            />
           </label>
           {config.hasWidth && (
             <label>
@@ -292,7 +305,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
           )}
           <label>
             <span className="label">{config.unitLabel}</span>
-            <input className="input max-w-xs" type="number" step="any" min="0" value={newQty} onChange={(e) => setNewQty(e.target.value)} />
+            <input ref={newQtyRef} className="input max-w-xs" type="number" step="any" min="0" value={newQty} onChange={(e) => setNewQty(e.target.value)} />
           </label>
           {config.hasSize && (
             // Width and Length share one column, so each box is half the width of Quantity.
