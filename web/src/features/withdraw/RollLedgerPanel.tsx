@@ -74,6 +74,9 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const qtyRef = useRef<HTMLInputElement>(null)
   const newRollNoRef = useRef<HTMLInputElement>(null)
   const newQtyRef = useRef<HTMLInputElement>(null)
+  const newItemBoxRef = useRef<HTMLDivElement>(null)
+  // After a roll is saved, start the next one from the Item box.
+  const focusNewItem = () => setTimeout(() => newItemBoxRef.current?.querySelector('input')?.focus(), 0)
   const [customer, setCustomer] = useKeptState(`${k}.customer`, '')
   const [withdrawalNo, setWithdrawalNo] = useKeptState(`${k}.withdrawalNo`, '')
   const remarksRef = useRef<HTMLInputElement>(null)
@@ -206,6 +209,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
       if (error) return setCreateMsg({ kind: 'error', text: errorMessage(error) })
       setCreateMsg({ kind: 'ok', text: `Updated roll ${newRollNo.trim() || newItem.item_code}.` })
       resetCreateForm()
+      focusNewItem()
       return
     }
     const { error } = await supabase.rpc(config.createRpc, {
@@ -221,6 +225,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
 
     setCreateMsg({ kind: 'ok', text: `Roll created for ${newItem.item_code}.` })
     resetCreateForm()
+    focusNewItem()
   }
 
   const withdrawQty = Number(qty)
@@ -268,7 +273,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
           {editing ? `Edit Roll (${editing.roll_no ?? editing.item_code})` : `Add Roll (${config.title})`}
         </h2>
         <form onSubmit={createRoll} className="grid gap-4 md:grid-cols-2 lg:grid-cols-6">
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2" ref={newItemBoxRef}>
             <span className="label">Item</span>
             <ItemPicker
               value={newItem}
@@ -491,15 +496,27 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
 
       <div>
         <h2 className="font-semibold text-slate-700 mb-2">{config.title} Rolls</h2>
-        <FilterInput
-          className="w-96 max-w-full mb-2"
-          placeholder="Filter by item code, description, roll no…"
-          value={listQuery}
-          onChange={setListQuery}
-          picked={listPicked}
-          onPick={setListPicked}
-          options={listOptions}
-        />
+        <div className="mb-2 flex items-center gap-2">
+          <FilterInput
+            placeholder="Filter by item code, description, roll no…"
+            value={listQuery}
+            onChange={setListQuery}
+            picked={listPicked}
+            onPick={setListPicked}
+            options={listOptions}
+          />
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={!listQuery && !listPicked}
+            onClick={() => {
+              setListQuery('')
+              setListPicked(null)
+            }}
+          >
+            Clear
+          </button>
+        </div>
         <div className="card overflow-x-auto">
           <table className="table">
             <thead>
