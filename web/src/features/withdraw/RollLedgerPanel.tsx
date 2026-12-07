@@ -76,7 +76,12 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const newQtyRef = useRef<HTMLInputElement>(null)
   const newItemBoxRef = useRef<HTMLDivElement>(null)
   // After a roll is saved, start the next one from the Item box.
-  const focusNewItem = () => setTimeout(() => newItemBoxRef.current?.querySelector('input')?.focus(), 0)
+  // Focus after the cleared form has rendered (the Item box only has a text input once no item is picked).
+  const [focusItemTick, setFocusItemTick] = useState(0)
+  const focusNewItem = () => setFocusItemTick((n) => n + 1)
+  useEffect(() => {
+    if (focusItemTick) newItemBoxRef.current?.querySelector('input')?.focus()
+  }, [focusItemTick])
   const [customer, setCustomer] = useKeptState(`${k}.customer`, '')
   const [withdrawalNo, setWithdrawalNo] = useKeptState(`${k}.withdrawalNo`, '')
   const remarksRef = useRef<HTMLInputElement>(null)
