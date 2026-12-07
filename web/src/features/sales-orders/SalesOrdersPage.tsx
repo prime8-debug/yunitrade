@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
@@ -33,6 +34,7 @@ export function SalesOrdersPage() {
   const [settingError, setSettingError] = useState<string | null>(null)
   const error = settingError ?? sheetError
   const [query, setQuery] = useKeptState('sales.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('sales.picked', null)
   const [shown, setShown] = useState(PAGE_SIZE)
 
   const loadSetting = useCallback(async () => {
@@ -46,9 +48,11 @@ export function SalesOrdersPage() {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (picked) return orders.filter((o) => sameCode(o.itemId, picked))
     if (!q) return orders
     return orders.filter((o) => [o.date, o.jobOrder, o.customer, o.itemId, o.itemDescription].join(' ').toLowerCase().includes(q))
-  }, [orders, query])
+  }, [orders, query, picked])
+  const options = useMemo(() => filterOptions(orders, (o) => o.itemId, (o) => o.itemDescription), [orders])
 
   async function saveUrl(e: FormEvent) {
     e.preventDefault()
@@ -112,14 +116,16 @@ export function SalesOrdersPage() {
       {tab === 'apply' ? <ApplyWithdrawals /> : tab === 'exceptions' ? <SizeExceptions /> : tab === 'auto' ? <AutoWithdrawals /> : tab === 'michael' ? <MichaelWithdrawals /> : (
       <div>
         <div className="flex flex-wrap items-center gap-3 mb-2">
-          <input
-            className="input w-96 max-w-full"
+          <FilterInput
             placeholder="Filter by date, job order, customer, item…"
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
+            onChange={(text) => {
+              setQuery(text)
               setShown(PAGE_SIZE)
             }}
+            picked={picked}
+            onPick={setPicked}
+            options={options}
           />
           <button className="btn-secondary" onClick={() => refreshSalesOrders(true)} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}

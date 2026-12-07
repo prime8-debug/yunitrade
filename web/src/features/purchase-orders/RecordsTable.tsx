@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
@@ -85,6 +86,8 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   const [loaded, setLoaded] = useState(false)
   const keyBase = `records.${table}.${(statusIn ?? statusNotIn ?? []).join(',')}`
   const [query, setQuery] = useKeptState(`${keyBase}.query`, '')
+  const [picked, setPicked] = useKeptState<string | null>(`${keyBase}.picked`, null)
+  const hasItemCode = fields.some((f) => f.name === 'item_code')
   const [editingId, setEditingId] = useState<string | 'new' | null>(null)
   const [form, setForm] = useState<Record<string, string>>(() => blankForm(fields, defaults))
   const [busy, setBusy] = useState(false)
@@ -135,9 +138,11 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (picked) return rows.filter((r) => sameCode(r.item_code as string | null, picked))
     if (!q) return rows
     return rows.filter((r) => fields.map((f) => r[f.name] ?? '').join(' ').toLowerCase().includes(q))
-  }, [rows, query, fields])
+  }, [rows, query, picked, fields])
+  const options = useMemo(() => (hasItemCode ? filterOptions(rows, (r) => r.item_code as string | null, (r) => r.description as string | null) : []), [rows, hasItemCode])
 
   const tableFields = fields.filter((f) => !f.hideInTable)
 
@@ -255,7 +260,7 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <input className="input w-96 max-w-full" placeholder="Filter…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <FilterInput placeholder="Filter…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
         {!readOnlyAdd && editingId === null && (
           <button className="btn-primary" onClick={startAdd}>
             Add {noun.toLowerCase()}

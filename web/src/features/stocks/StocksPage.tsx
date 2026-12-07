@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { useStockYear } from '../../lib/useStockYear'
@@ -22,6 +23,7 @@ export function StocksPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useKeptState('stocks.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('stocks.picked', null)
   const [hideZero, setHideZero] = useKeptState('stocks.hideZero', false)
   const [lowOnly, setLowOnly] = useState(false)
   const [selected, setSelected] = useState<StockRow | null>(null)
@@ -56,9 +58,10 @@ export function StocksPage() {
       (r) =>
         (!hideZero || Number(r.on_hand) !== 0) &&
         (!lowOnly || isLowStock(r)) &&
-        (!q || r.item_code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)),
+        (picked ? sameCode(r.item_code, picked) : !q || r.item_code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)),
     )
-  }, [rows, query, hideZero, lowOnly])
+  }, [rows, query, picked, hideZero, lowOnly])
+  const options = useMemo(() => filterOptions(rows, (r) => r.item_code, (r) => r.description), [rows])
   const lowCount = useMemo(() => rows.filter(isLowStock).length, [rows])
 
   return (
@@ -74,7 +77,7 @@ export function StocksPage() {
             <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
             Hide zero stock
           </label>
-          <input className="input w-96 max-w-full" placeholder="Search code or description…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <FilterInput placeholder="Search code or description…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
         </div>
       </div>
 

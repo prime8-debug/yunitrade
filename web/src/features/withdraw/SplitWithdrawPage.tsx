@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { useAuth } from '../../auth/AuthProvider'
 import { ItemPicker } from '../../components/ItemPicker'
 import { errorMessage, supabase } from '../../lib/supabase'
@@ -81,6 +82,7 @@ export function SplitWithdrawPage() {
   const [recent, setRecent] = useState<OperationRow[]>([])
   const year = useStockYear()
   const [recentQuery, setRecentQuery] = useKeptState('split.recentQuery', '')
+  const [picked, setPicked] = useKeptState<string | null>('split.picked', null)
   const [outputAuto, setOutputAuto] = useKeptState('split.outputAuto', false)
 
   // Auto-fill Output from Source's 24"-wide sibling code. A manual pick (via
@@ -138,7 +140,13 @@ export function SplitWithdrawPage() {
   useEffect(() => { loadRecent() }, [loadRecent])
   useRealtime(['inventory_operations', 'inventory_transactions', 'items'], loadRecent)
 
-  const visibleRecent = recentQuery.trim()
+  const options = useMemo(
+    () => filterOptions(recent.flatMap((r) => [r.source, r.output]), (i) => i?.item_code, (i) => i?.description),
+    [recent],
+  )
+  const visibleRecent = picked
+    ? recent.filter((r) => sameCode(r.source?.item_code, picked) || sameCode(r.output?.item_code, picked))
+    : recentQuery.trim()
     ? recent.filter((row) => {
         const q = recentQuery.trim().toLowerCase()
         const haystack = [row.operation_no, row.source?.item_code, row.source?.description, row.output?.item_code, row.output?.description, row.customer, row.withdrawal_no, row.remarks]
@@ -302,11 +310,14 @@ export function SplitWithdrawPage() {
 
       <div>
         <h3 className="font-semibold text-slate-700 mb-2">Recent split operations</h3>
-        <input
-          className="input w-96 max-w-full mb-2"
+        <FilterInput
+          className="w-96 max-w-full mb-2"
           placeholder="Filter by operation, item, customer…"
           value={recentQuery}
-          onChange={(e) => setRecentQuery(e.target.value)}
+          onChange={setRecentQuery}
+          picked={picked}
+          onPick={setPicked}
+          options={options}
         />
         <div className="card overflow-x-auto">
           <table className="table">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { useAuth } from '../../auth/AuthProvider'
 import { ItemPicker } from '../../components/ItemPicker'
 import { errorMessage, supabase } from '../../lib/supabase'
@@ -53,6 +54,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   const [rollQuery, setRollQuery] = useKeptState(`${k}.rollQuery`, '')
   const [coreQuery, setCoreQuery] = useKeptState(`${k}.coreQuery`, '')
   const [listQuery, setListQuery] = useKeptState(`${k}.listQuery`, '')
+  const [listPicked, setListPicked] = useKeptState<string | null>(`${k}.listPicked`, null)
 
   // Create-roll form
   const [newItem, setNewItem] = useState<StockRow | null>(null)
@@ -133,7 +135,10 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
       )
     : rolls
 
-  const visibleRolls = listQuery.trim()
+  const listOptions = useMemo(() => filterOptions(rolls, (r) => r.item_code, (r) => r.description), [rolls])
+  const visibleRolls = listPicked
+    ? rolls.filter((r) => sameCode(r.item_code, listPicked))
+    : listQuery.trim()
     ? rolls.filter((r) => {
         const q = listQuery.trim().toLowerCase()
         return [r.item_code, r.description, r.roll_no].filter(Boolean).join(' ').toLowerCase().includes(q)
@@ -470,11 +475,14 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
 
       <div>
         <h2 className="font-semibold text-slate-700 mb-2">{config.title} Rolls</h2>
-        <input
-          className="input w-96 max-w-full mb-2"
+        <FilterInput
+          className="w-96 max-w-full mb-2"
           placeholder="Filter by item code, description, roll no…"
           value={listQuery}
-          onChange={(e) => setListQuery(e.target.value)}
+          onChange={setListQuery}
+          picked={listPicked}
+          onPick={setListPicked}
+          options={listOptions}
         />
         <div className="card overflow-x-auto">
           <table className="table">

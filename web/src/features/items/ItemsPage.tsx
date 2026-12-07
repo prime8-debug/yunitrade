@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { formatSize, type Item } from '../../lib/types'
@@ -12,6 +13,7 @@ export function ItemsPage() {
   const [form, setForm] = useState(EMPTY)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [query, setQuery] = useKeptState('items.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('items.picked', null)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   const load = useCallback(async () => {
@@ -25,8 +27,10 @@ export function ItemsPage() {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (picked) return items.filter((i) => sameCode(i.item_code, picked))
     return q ? items.filter((i) => i.item_code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)) : items
-  }, [items, query])
+  }, [items, query, picked])
+  const options = useMemo(() => filterOptions(items, (i) => i.item_code, (i) => i.description), [items])
 
   const set = (k: keyof typeof EMPTY) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
 
@@ -170,7 +174,7 @@ export function ItemsPage() {
       </form>
 
       <div>
-        <input className="input w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <FilterInput className="w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
         <div className="card overflow-x-auto">
           <table className="table">
             <thead>

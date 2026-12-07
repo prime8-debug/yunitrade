@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FilterInput, filterOptions, sameCode } from './FilterInput'
 import { errorMessage, supabase } from '../lib/supabase'
 import { useRealtime } from '../lib/useRealtime'
 import { formatQty, formatSize, type StockRow } from '../lib/types'
@@ -18,6 +19,7 @@ interface Props {
 export function ItemsCatalog({ editableBeginning }: Props) {
   const [items, setItems] = useState<StockRow[]>([])
   const [query, setQuery] = useKeptState(`catalog.${editableBeginning ? 'beginning' : 'view'}.query`, '')
+  const [picked, setPicked] = useKeptState<string | null>(`catalog.${editableBeginning ? 'beginning' : 'view'}.picked`, null)
   // Beginning is counted as of this date (app setting), whatever day it is typed in.
   const [countDate, setCountDate] = useState('')
   const [countDateError, setCountDateError] = useState<string | null>(null)
@@ -49,8 +51,10 @@ export function ItemsCatalog({ editableBeginning }: Props) {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (picked) return items.filter((i) => sameCode(i.item_code, picked))
     return q ? items.filter((i) => i.item_code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)) : items
-  }, [items, query])
+  }, [items, query, picked])
+  const options = useMemo(() => filterOptions(items, (i) => i.item_code, (i) => i.description), [items])
 
   return (
     <div>
@@ -64,7 +68,7 @@ export function ItemsCatalog({ editableBeginning }: Props) {
           {countDateError && <span className="text-red-600">{countDateError}</span>}
         </div>
       )}
-      <input className="input w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <FilterInput className="w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
       <div className="card overflow-x-auto">
         <table className="table">
           <thead>

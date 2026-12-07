@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
@@ -55,6 +56,7 @@ function YardsStockTable() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useKeptState('yards.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('yards.picked', null)
   const [hideZero, setHideZero] = useKeptState('yards.hideZero', false)
 
   const load = useCallback(async () => {
@@ -76,9 +78,10 @@ function YardsStockTable() {
     return rows.filter(
       (r) =>
         (!hideZero || Number(r.available_balance) !== 0) &&
-        (!q || [r.core_no, r.item_code, r.description].filter(Boolean).join(' ').toLowerCase().includes(q)),
+        (picked ? sameCode(r.item_code, picked) : !q || [r.core_no, r.item_code, r.description].filter(Boolean).join(' ').toLowerCase().includes(q)),
     )
-  }, [rows, query, hideZero])
+  }, [rows, query, picked, hideZero])
+  const options = useMemo(() => filterOptions(rows, (r) => r.item_code, (r) => r.description), [rows])
 
   return (
     <div>
@@ -88,7 +91,7 @@ function YardsStockTable() {
             <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
             Hide zero balance
           </label>
-          <input className="input w-96 max-w-full" placeholder="Search core no., item, description…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <FilterInput placeholder="Search core no., item, description…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
         </div>
       </div>
 

@@ -159,6 +159,12 @@ async function loadEndingBalances(rows: RecentRow[], year: StockYear | null): Pr
   return after
 }
 
+interface ItemOption {
+  id: string
+  item_code: string
+  description: string
+}
+
 export function MovementPage({ config, hideTitle }: { config: MovementConfig; hideTitle?: boolean }) {
   const { isAdmin } = useAuth()
   const k = `movement.${config.table}`
@@ -187,6 +193,11 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const [recent, setRecent] = useState<RecentRow[]>([])
   const year = useStockYear()
   const [recentQuery, setRecentQuery] = useKeptState(`${k}.recentQuery`, '')
+  // An item picked from the suggestions: the list shows only that exact item, loaded from the database.
+  const [recentItem, setRecentItem] = useKeptState<ItemOption | null>(`${k}.recentItem`, null)
+  const [itemOptions, setItemOptions] = useState<ItemOption[]>([])
+  const [suggestOpen, setSuggestOpen] = useState(false)
+  const [suggestActive, setSuggestActive] = useState(-1)
   // Withdraw: each recent entry's item balance right after that entry (entry id → balance).
   const showsBalance = config.table === 'withdrawals'
   const [balances, setBalances] = useState<Record<string, number>>({})
@@ -212,7 +223,8 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     const base = '*, item:items(item_code, description, width, width_unit, length, length_unit)'
     const fetchRows = (columns: string) => {
       const query = supabase.from(config.table).select(columns).is('voided_at', null)
-      return (year ? query.or(yearFilter(year)) : query).order('created_at', { ascending: false }).limit(50)
+      const scoped = recentItem ? query.eq('item_id', recentItem.id) : query
+      return (year ? scoped.or(yearFilter(year)) : scoped).order('created_at', { ascending: false }).limit(recentItem ? 500 : 50)
     }
     let res = await fetchRows(showsBalance ? `${base}, ${CHECK_SELECT}` : base)
     // Before migration 0034 is run the check columns don't exist yet: show the list without them.
@@ -220,14 +232,14 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     let rows = (res.data as unknown as RecentRow[]) ?? []
     // Received also lists the rolls made by splits (Stocks counts them as Received), so it's
     // clear where they came from. They're voided from Split & Withdraw, not here.
-    if (config.table === 'receipts') {
+    if (config.table === 'receipts' && !recentItem) {
       rows = [...rows, ...(await loadSplitRows(year))]
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
         .slice(0, 50)
     }
     setRecent(rows)
     if (showsBalance) setBalances(await loadEndingBalances(rows, year))
-  }, [config.table, config.showCatalog, year, showsBalance])
+  }, [config.table, config.showCatalog, year, showsBalance, recentItem])
 
   useEffect(() => {
     loadRecent()
@@ -247,7 +259,38 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const qty = Number(quantity)
   const overStock = config.checksStock && item != null && qty > Number(item.on_hand)
 
-  const visibleRecent = recentQuery.trim()
+  useEffect(() => {
+    if (config.showCatalog) return
+    supabase
+      .from('items')
+      .select('id, item_code, description')
+      .order('item_code')
+      .then(({ data }) => setItemOptions((data as ItemOption[]) ?? []))
+  }, [config.showCatalog])
+  // Item codes matching what's typed: codes starting with it first, then codes/descriptions containing it.
+  const itemSuggestions = useMemo(() => {
+    const q = recentQuery.trim().toLowerCase()
+    if (!q || recentItem) return []
+    const starts = itemOptions.filter((o) => o.item_code.toLowerCase().startsWith(q))
+    const contains = itemOptions.filter(
+      (o) => !o.item_code.toLowerCase().startsWith(q) && (o.item_code.toLowerCase().includes(q) || o.description.toLowerCase().includes(q)),
+    )
+    return [...starts, ...contains].slice(0, 12)
+  }, [recentQuery, recentItem, itemOptions])
+  function pickRecentItem(o: ItemOption) {
+    setRecentItem(o)
+    setRecentQuery(o.item_code)
+    setSuggestOpen(false)
+    setSuggestActive(-1)
+  }
+  function clearRecentFilter() {
+    setRecentItem(null)
+    setRecentQuery('')
+  }
+
+  const visibleRecent = recentItem
+    ? recent.filter((r) => r.item_id === recentItem.id)
+    : recentQuery.trim()
     ? recent.filter((r) => {
         const q = recentQuery.trim().toLowerCase()
         const haystack = [
@@ -542,16 +585,55 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
         <div>
           <h2 className="font-semibold text-slate-700 mb-2">Recent entries</h2>
           <div className="mb-2 flex items-center gap-2">
-            <input
-              className="input w-96 max-w-full"
-              placeholder="Filter by item, code, customer…"
-              value={recentQuery}
-              onChange={(e) => setRecentQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setRecentQuery('') // Esc clears too
-              }}
-            />
-            <button type="button" className="btn-secondary" disabled={!recentQuery} onClick={() => setRecentQuery('')}>
+            <div className="relative w-96 max-w-full">
+              <input
+                className={`input w-full ${recentItem ? 'font-semibold border-blue-500' : ''}`}
+                placeholder="Filter by item, code, customer…"
+                value={recentQuery}
+                onChange={(e) => {
+                  setRecentItem(null) // typing again goes back to a text filter
+                  setRecentQuery(e.target.value)
+                  setSuggestOpen(true)
+                  setSuggestActive(-1)
+                }}
+                onFocus={() => setSuggestOpen(true)}
+                onBlur={() => setTimeout(() => setSuggestOpen(false), 150)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    if (suggestOpen && itemSuggestions.length) setSuggestOpen(false)
+                    else clearRecentFilter() // Esc clears too
+                  } else if (e.key === 'ArrowDown' && itemSuggestions.length) {
+                    e.preventDefault()
+                    setSuggestOpen(true)
+                    setSuggestActive((i) => Math.min(i + 1, itemSuggestions.length - 1))
+                  } else if (e.key === 'ArrowUp' && itemSuggestions.length) {
+                    e.preventDefault()
+                    setSuggestActive((i) => Math.max(i - 1, 0))
+                  } else if (e.key === 'Enter' && suggestOpen && itemSuggestions.length) {
+                    e.preventDefault()
+                    pickRecentItem(itemSuggestions[Math.max(suggestActive, 0)])
+                  }
+                }}
+              />
+              {suggestOpen && itemSuggestions.length > 0 && (
+                <ul className="absolute z-20 mt-1 w-full max-h-72 overflow-auto rounded border border-slate-200 bg-white shadow-lg text-sm">
+                  {itemSuggestions.map((o, i) => (
+                    <li
+                      key={o.id}
+                      className={`px-3 py-1.5 cursor-pointer ${i === suggestActive ? 'bg-blue-50' : 'hover:bg-slate-50'}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        pickRecentItem(o)
+                      }}
+                    >
+                      <span className="font-mono font-semibold">{o.item_code}</span>
+                      {o.description && o.description !== o.item_code && <span className="ml-2 text-slate-500">{o.description}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <button type="button" className="btn-secondary" disabled={!recentQuery && !recentItem} onClick={clearRecentFilter}>
               Clear
             </button>
           </div>

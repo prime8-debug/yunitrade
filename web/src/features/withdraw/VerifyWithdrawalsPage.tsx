@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { useAuth } from '../../auth/AuthProvider'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
@@ -49,6 +50,7 @@ export function VerifyWithdrawalsPage() {
   const [counts, setCounts] = useState<Partial<Record<CheckStatus, number>>>({})
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useKeptState('verify.query', '')
+  const [picked, setPicked] = useKeptState<string | null>('verify.picked', null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
@@ -92,6 +94,7 @@ export function VerifyWithdrawalsPage() {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (picked) return rows.filter((r) => sameCode(r.item?.item_code, picked))
     if (!q) return rows
     return rows.filter((r) =>
       [r.entry_date, r.withdrawal_no, r.customer, r.item?.item_code, r.item?.description, r.description, r.check_note, withdrawalSource(r.remarks).label]
@@ -100,7 +103,8 @@ export function VerifyWithdrawalsPage() {
         .toLowerCase()
         .includes(q),
     )
-  }, [rows, query])
+  }, [rows, query, picked])
+  const options = useMemo(() => filterOptions(rows, (r) => r.item?.item_code, (r) => r.item?.description), [rows])
 
   async function mark(ids: string[], status: CheckStatus, note?: string) {
     if (ids.length === 0) return
@@ -178,16 +182,16 @@ export function VerifyWithdrawalsPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <input
-          className="input w-96 max-w-full"
-          placeholder="Filter by Job Order, customer, item…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setQuery('')
+        <FilterInput placeholder="Filter by Job Order, customer, item…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!query && !picked}
+          onClick={() => {
+            setQuery('')
+            setPicked(null)
           }}
-        />
-        <button type="button" className="btn-secondary" disabled={!query} onClick={() => setQuery('')}>
+        >
           Clear
         </button>
         {canSelect && (
