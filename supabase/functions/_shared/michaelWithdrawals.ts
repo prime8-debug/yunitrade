@@ -226,7 +226,7 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   const ordered = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
   for (const g of ordered) {
     if (!g.item) {
-      plan.push({ ...g, quantity: g.sheetQuantity, note: `${g.itemCode} isn't in Items — use "Add missing items"` })
+      plan.push({ ...g, quantity: g.sheetQuantity, note: `Not added to the app's Items tab yet — click "Add missing items"` })
       continue
     }
     const done = posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0
@@ -293,11 +293,55 @@ export function missingItemCodes(codes: string[], items: { item_code: string }[]
   return codes.filter((c) => !have.has(upper(c)))
 }
 
-export async function addMissingItems(db: Db, codes: string[]): Promise<number> {
+export interface MichaelItemSize {
+  width: number | null
+  width_unit: string | null
+  length: number | null
+  length_unit: string | null
+}
+
+/** ITEMCODE MICHAEL columns B–E: width, its unit, length, its unit (keyed by upper-cased code). */
+export function toMichaelItemSizes(text: string): Map<string, MichaelItemSize> {
+  const sizes = new Map<string, MichaelItemSize>()
+  for (const r of parseCsv(text).slice(1)) {
+    const code = upper(r[0] ?? '')
+    if (!code || sizes.has(code)) continue
+    const unit = (v: string | undefined) => (v ?? '').trim().toLowerCase() || null
+    sizes.set(code, { width: toNumber(r[1] ?? ''), width_unit: unit(r[2]), length: toNumber(r[3] ?? ''), length_unit: unit(r[4]) })
+  }
+  return sizes
+}
+
+const NO_SIZE: MichaelItemSize = { width: null, width_unit: null, length: null, length_unit: null }
+
+export async function addMissingItems(db: Db, codes: string[], sizes?: Map<string, MichaelItemSize>): Promise<number> {
   if (codes.length === 0) return 0
-  const { error } = await db.from('items').insert(codes.map((item_code) => ({ item_code, description: item_code, category: MICHAEL_CATEGORY })))
+  const rows = codes.map((code) => ({
+    item_code: code.trim().toUpperCase(),
+    description: code.trim(),
+    category: MICHAEL_CATEGORY,
+    ...(sizes?.get(upper(code)) ?? NO_SIZE),
+  }))
+  const { error } = await db.from('items').insert(rows)
   if (error) throw new Error(error.message)
   return codes.length
+}
+
+/** Items already in the app with no width and no length get the size from ITEMCODE MICHAEL. Returns how many were filled. */
+export async function fillMissingSizes(
+  db: Db,
+  items: { id: string; item_code: string; width: number | null; length: number | null }[],
+  sizes: Map<string, MichaelItemSize>,
+): Promise<number> {
+  let n = 0
+  for (const i of items) {
+    const s = sizes.get(upper(i.item_code))
+    if (!s || i.width != null || i.length != null || (s.width == null && s.length == null)) continue
+    const { error } = await db.from('items').update(s).eq('id', i.id)
+    if (error) throw new Error(`${i.item_code}: ${error.message}`)
+    n++
+  }
+  return n
 }
 
 /**
@@ -334,12 +378,12 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   if (today < s.start) return { ...result, status: 'waiting', message: `Starts ${s.start}` }
   if (!s.itemsUrl || !s.withdrawalsUrl) throw new Error("The ITEMCODE MICHAEL or WITHDRAWAL MICHAEL sheet link is missing")
 
-  const [itemList, rows] = await Promise.all([fetchText(s.itemsUrl).then(toMichaelItems), fetchText(s.withdrawalsUrl).then(toMichaelRows)])
-  const codes = itemList
+  const [itemsText, rows] = await Promise.all([fetchText(s.itemsUrl), fetchText(s.withdrawalsUrl).then(toMichaelRows)])
+  const codes = toMichaelItems(itemsText)
 
   const { data: allItems, error: itemsError } = await db.from('items').select('item_code')
   if (itemsError) throw new Error(itemsError.message)
-  const added = await addMissingItems(db, missingItemCodes(codes, allItems ?? []))
+  const added = await addMissingItems(db, missingItemCodes(codes, allItems ?? []), toMichaelItemSizes(itemsText))
 
   const { data: stock, error: stockError } = await db.from('current_stock').select('*').eq('active', true)
   if (stockError) throw new Error(stockError.message)

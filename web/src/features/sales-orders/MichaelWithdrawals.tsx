@@ -10,6 +10,9 @@ import {
   MICHAEL_START_KEY,
   MICHAEL_WITHDRAWALS_URL_KEY,
   addMissingItems,
+  fillMissingSizes,
+  toMichaelItemSizes,
+  type MichaelItemSize,
   buildMichaelPlan,
   loadMichaelPosted,
   loadMichaelSettings,
@@ -71,6 +74,8 @@ const size = (w: number | null, wu: string | null, l: number | null, lu: string 
  * ADMIN-only: withdrawals from the warehouse's WITHDRAWAL MICHAEL sheet, for the item codes on
  * ITEMCODE MICHAEL. Same idea as the Sales Orders automation: what matches posts on its own every 5 minutes.
  */
+type ItemSizeRow = { id: string; item_code: string; width: number | null; length: number | null }
+
 export function MichaelWithdrawals() {
   const [settings, setSettings] = useState<MichaelSettings | null>(null)
   const [itemsUrl, setItemsUrl] = useState('')
@@ -81,7 +86,8 @@ export function MichaelWithdrawals() {
   const [itemList, setItemList] = useState<string[]>([])
   const [rows, setRows] = useState<MichaelRow[]>([])
   const [items, setItems] = useState<StockRow[]>([])
-  const [allItemCodes, setAllItemCodes] = useState<{ item_code: string }[]>([])
+  const [allItemCodes, setAllItemCodes] = useState<ItemSizeRow[]>([])
+  const [sizes, setSizes] = useState<Map<string, MichaelItemSize>>(new Map())
   const [posted, setPosted] = useState<Map<string, number>>(new Map())
   const [from, setFrom] = useState(today)
   const [hideDone, setHideDone] = useState(true)
@@ -137,18 +143,19 @@ export function MichaelWithdrawals() {
     if (!settings?.itemsUrl || !settings.withdrawalsUrl) return
     setLoading(true)
     try {
-      const [nextItems, nextRows] = await Promise.all([fetchText(settings.itemsUrl).then(toMichaelItems), fetchText(settings.withdrawalsUrl).then(toMichaelRows)])
+      const [nextItems, nextRows] = await Promise.all([fetchText(settings.itemsUrl), fetchText(settings.withdrawalsUrl).then(toMichaelRows)])
       const [stockRes, codeRes] = await Promise.all([
         supabase.from('current_stock').select('*').eq('active', true),
-        supabase.from('items').select('item_code'),
+        supabase.from('items').select('id, item_code, width, length'),
       ])
       if (stockRes.error || codeRes.error) throw new Error(errorMessage(stockRes.error ?? codeRes.error))
       const refs = nextRows.filter((r) => r.date >= from && r.date <= today()).map((r) => r.salesOrder || r.withdrawalNo)
       setPosted(await loadMichaelPosted(supabase, refs))
-      setItemList(nextItems)
+      setItemList(toMichaelItems(nextItems))
+      setSizes(toMichaelItemSizes(nextItems))
       setRows(nextRows)
       setItems((stockRes.data as StockRow[]) ?? [])
-      setAllItemCodes(codeRes.data ?? [])
+      setAllItemCodes((codeRes.data as ItemSizeRow[]) ?? [])
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -163,6 +170,13 @@ export function MichaelWithdrawals() {
 
   const plan = useMemo(() => buildMichaelPlan({ rows, codes, from, to: today(), items, posted }), [rows, codes, from, items, posted])
   const missing = useMemo(() => (allItemCodes.length ? missingItemCodes(codes, allItemCodes) : []), [codes, allItemCodes])
+  const unsized = useMemo(() => {
+    const mine = new Set(codes.map((c) => c.trim().toUpperCase()))
+    return allItemCodes.filter((i) => {
+      const s = sizes.get(i.item_code.trim().toUpperCase())
+      return mine.has(i.item_code.trim().toUpperCase()) && i.width == null && i.length == null && s != null && (s.width != null || s.length != null)
+    })
+  }, [codes, allItemCodes, sizes])
   const toPost = plan.filter((p) => p.state === 'ready')
   const count = (state: MichaelPlanRow['state']) => plan.filter((p) => p.state === state).length
   const shown = hideDone ? plan.filter((p) => p.state !== 'done') : plan
@@ -218,10 +232,12 @@ export function MichaelWithdrawals() {
 
   const addItems = () =>
     run(async () => {
-      if (!window.confirm(`Add ${missing.length} item codes from ITEMCODE MICHAEL to Items?`)) return
-      const n = await addMissingItems(supabase, missing)
+      const parts = [missing.length ? `add ${missing.length} item codes` : '', unsized.length ? `fill in the size of ${unsized.length} existing items` : ''].filter(Boolean)
+      if (!window.confirm(`From ITEMCODE MICHAEL (width B, length D): ${parts.join(' and ')} in Items?`)) return
+      const n = await addMissingItems(supabase, missing, sizes)
+      const f = await fillMissingSizes(supabase, unsized, sizes)
       await loadSheets()
-      return `Added ${n} items (category "Michael"). Enter their Beginning stock so withdrawals can post.`
+      return `Added ${n} items (category "Michael") and filled the size of ${f}. Enter Beginning stock for new items so withdrawals can post.`
     })
 
   const postReady = () =>
@@ -342,14 +358,15 @@ export function MichaelWithdrawals() {
             {count('done')} already withdrawn
           </p>
 
-          {missing.length > 0 && (
+          {(missing.length > 0 || unsized.length > 0) && (
             <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 flex flex-wrap items-center gap-3">
               <span>
-                {missing.length} of Michael's item codes aren't in Items yet ({missing.slice(0, 6).join(', ')}
-                {missing.length > 6 ? '…' : ''}). The automation adds them on its next run, or add them now.
+                {missing.length > 0 && (<>{missing.length} item codes from ITEMCODE MICHAEL haven't been added to the app's Items tab yet ({missing.slice(0, 6).join(', ')}
+                {missing.length > 6 ? '…' : ''}). The automation adds them on its next run, or add them now. </>)}
+                {unsized.length > 0 && `${unsized.length} items already in Items have no size yet (${unsized.slice(0, 4).map((i) => i.item_code).join(', ')}${unsized.length > 4 ? '…' : ''}).`}
               </span>
               <button className="btn-secondary" disabled={busy} onClick={addItems}>
-                Add missing items ({missing.length})
+                {missing.length > 0 ? `Add missing items (${missing.length})` : 'Fill in sizes'}
               </button>
             </div>
           )}
