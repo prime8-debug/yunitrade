@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { errorMessage } from '../../lib/supabase'
 import { refreshPoItems, savePoItemsUrl, usePoItems } from '../../lib/usePoItems'
-import { RecordsTable, type RecordAction, type RecordField } from './RecordsTable'
+import { RecordsTable, type RecordAction, type RecordAlert, type RecordField } from './RecordsTable'
 
 /**
  * The ITEMCODES sheet tab (Publish to web → CSV) behind the Item Code suggestions on Orders:
@@ -121,7 +121,53 @@ const ORDER_FIELDS: RecordField[] = [
   { name: 'quantity', label: 'Qty', type: 'number' },
   { name: 'status', label: 'Status', type: 'select', required: true, options: ['Ordered', 'Partially Shipped', 'Shipped', 'Received', 'Cancelled'] },
   { name: 'remarks', label: 'Remarks', wide: true },
+  // Filled in with Follow up once the order is 30 days old (kept as is when the order is edited).
+  { name: 'followed_up_on', label: 'Followed up', type: 'date' },
+  { name: 'follow_up_remarks', label: 'Follow-up Remarks' },
 ]
+
+// An order still open this many days after its PO Date (or its last follow-up) needs a follow-up.
+const FOLLOW_UP_DAYS = 30
+const CLOSED_ORDER = ['Received', 'Cancelled']
+
+const daysSince = (date: unknown) => {
+  if (!date) return null
+  const [y, m, d] = String(date).slice(0, 10).split('-').map(Number)
+  const now = new Date()
+  return Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(y, m - 1, d)) / 86400000)
+}
+
+function followUpDue(row: Record<string, unknown>) {
+  if (CLOSED_ORDER.includes(String(row.status))) return null
+  const age = daysSince(row.po_date)
+  if (age === null || age < FOLLOW_UP_DAYS) return null
+  const sinceFollowUp = daysSince(row.followed_up_on)
+  if (sinceFollowUp !== null && sinceFollowUp < FOLLOW_UP_DAYS) return null
+  return `${age} days`
+}
+
+const ORDER_ALERT: RecordAlert = {
+  check: followUpDue,
+  title: (n) => `${n} order${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} a follow-up (open ${FOLLOW_UP_DAYS}+ days)`,
+  describe: (r) =>
+    [`PO ${r.po_no}`, r.supplier, r.item_code, `dated ${r.po_date}`, r.status, r.followed_up_on && `last follow-up ${r.followed_up_on}`]
+      .filter(Boolean)
+      .join(' · '),
+}
+
+const FOLLOW_UP: RecordAction = {
+  label: 'Follow up',
+  show: (row) => followUpDue(row) !== null,
+  apply: (row) => {
+    const text = window.prompt(`Follow-up remarks for PO ${row.po_no}${row.supplier ? ` (${row.supplier})` : ''}:`, String(row.follow_up_remarks ?? ''))
+    if (text === null) return null
+    if (!text.trim()) {
+      window.alert('Type what was followed up (e.g. who you talked to and the new ETA).')
+      return null
+    }
+    return { follow_up_remarks: text.trim(), followed_up_on: today() }
+  },
+}
 
 // New / edit order form, two rows; Save and Cancel sit at the end of the second.
 const ORDER_FORM_ROWS = [
@@ -223,7 +269,7 @@ export function PurchaseOrdersPage({ section: tab }: { section: SubTab }) {
 
       {tab === 'settings' && <ItemsSheetLink />}
       {tab === 'orders' && (
-        <RecordsTable key="orders" table="purchase_orders" noun="Order" fields={ORDER_FIELDS} formRows={ORDER_FORM_ROWS} dateField="po_date" emptyText="No purchase orders yet." />
+        <RecordsTable key="orders" table="purchase_orders" noun="Order" fields={ORDER_FIELDS} formRows={ORDER_FORM_ROWS} dateField="po_date" alert={ORDER_ALERT} actions={[FOLLOW_UP]} emptyText="No purchase orders yet." />
       )}
       {tab === 'shipments' && (
         <RecordsTable

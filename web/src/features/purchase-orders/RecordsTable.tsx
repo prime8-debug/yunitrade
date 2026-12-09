@@ -29,6 +29,17 @@ export interface RecordAction {
   label: string
   /** Fields to change; a function may ask the user and return null to cancel. */
   apply: (row: Row) => Record<string, unknown> | null
+  /** Only offer it on rows where this is true. */
+  show?: (row: Row) => boolean
+}
+
+export interface RecordAlert {
+  /** Short reason a row needs attention (e.g. "45 days"), or null when it doesn't. */
+  check: (row: Row) => string | null
+  /** Banner heading, given how many rows need attention. */
+  title: (count: number) => string
+  /** Describes a row in the banner. */
+  describe: (row: Row) => string
 }
 
 type Row = Record<string, unknown> & { id: string }
@@ -54,6 +65,8 @@ interface Props {
    * aren't shown in the form. Without it, the form is a plain grid in `fields` order.
    */
   formRows?: { name: string; className: string }[][]
+  /** Flags rows that need attention: a banner on top and a highlighted row. */
+  alert?: RecordAlert
 }
 
 const today = () => new Date().toLocaleDateString('en-CA')
@@ -80,7 +93,7 @@ function display(f: RecordField, value: unknown) {
 }
 
 /** Add / edit / delete list for one Purchase Orders sub-tab. ADMIN only (enforced in the database too). */
-export function RecordsTable({ table, noun, fields, dateField, statusIn, statusNotIn, defaults, actions, readOnlyAdd, emptyText, formRows }: Props) {
+export function RecordsTable({ table, noun, fields, dateField, statusIn, statusNotIn, defaults, actions, readOnlyAdd, emptyText, formRows, alert }: Props) {
   const [rows, setRows] = useState<Row[]>([])
   const [loaded, setLoaded] = useState(false)
   const keyBase = `records.${table}.${(statusIn ?? statusNotIn ?? []).join(',')}`
@@ -162,6 +175,16 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   const options = useMemo(() => (hasItemCode ? filterOptions(rows, (r) => r.item_code as string | null, (r) => r.description as string | null) : []), [rows, hasItemCode])
 
   const tableFields = fields.filter((f) => !f.hideInTable)
+  const alerted = useMemo(() => (alert ? rows.flatMap((r) => { const why = alert.check(r); return why ? [{ row: r, why }] : [] }) : []), [rows, alert])
+  const alertWhy = useMemo(() => new Map(alerted.map((a) => [a.row.id, a.why])), [alerted])
+  const rowActions = (r: Row) =>
+    actions
+      ?.filter((a) => !a.show || a.show(r))
+      .map((a) => (
+        <button key={a.label} className="text-xs text-blue-700 underline" onClick={() => runAction(a, r)}>
+          {a.label}
+        </button>
+      ))
 
   function startAdd() {
     setForm(blankForm(fields, defaults))
@@ -286,6 +309,21 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
         {message && <span className={`text-sm ${message.kind === 'ok' ? 'text-green-700' : 'text-red-600'}`}>{message.text}</span>}
       </div>
 
+      {alert && alerted.length > 0 && (
+        <div className="card p-4 border-amber-300 bg-amber-50">
+          <div className="font-semibold text-amber-800 mb-2">⚠ {alert.title(alerted.length)}</div>
+          <ul className="space-y-1 text-sm">
+            {alerted.map(({ row, why }) => (
+              <li key={row.id} className="flex flex-wrap items-center gap-x-3">
+                <span className="badge bg-amber-200 text-amber-900">{why}</span>
+                <span className="text-slate-700">{alert.describe(row)}</span>
+                <span className="space-x-3">{rowActions(row)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {editingId !== null && (
         <form onSubmit={save} className="card p-5 space-y-4">
           <div className="font-semibold text-slate-700">{editingId === 'new' ? `New ${noun.toLowerCase()}` : `Edit ${noun.toLowerCase()}`}</div>
@@ -325,7 +363,7 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
           </thead>
           <tbody>
             {visible.map((r) => (
-              <tr key={r.id}>
+              <tr key={r.id} className={alertWhy.has(r.id) ? 'bg-amber-50' : undefined}>
                 {tableFields.map((f) => (
                   <td
                     key={f.name}
@@ -337,11 +375,8 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
                   </td>
                 ))}
                 <td className="text-right whitespace-nowrap space-x-3">
-                  {actions?.map((a) => (
-                    <button key={a.label} className="text-xs text-blue-700 underline" onClick={() => runAction(a, r)}>
-                      {a.label}
-                    </button>
-                  ))}
+                  {alertWhy.has(r.id) && <span className="badge bg-amber-200 text-amber-900">Follow up · {alertWhy.get(r.id)}</span>}
+                  {rowActions(r)}
                   <button className="text-xs text-slate-600 underline" onClick={() => startEdit(r)}>
                     Edit
                   </button>
