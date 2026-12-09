@@ -40,10 +40,16 @@ export function ItemsCatalog({ editableBeginning }: Props) {
     if (error) setCountDateError(errorMessage(error))
   }
 
+  // Beginning tab: each item's Remarks (items.remarks, the same field as in Items), editable in the table.
+  const [remarks, setRemarks] = useState<Map<string, string>>(new Map())
   const load = useCallback(async () => {
     const { data } = await supabase.from('current_stock').select('*').eq('active', true).order('item_code')
     setItems((data as StockRow[]) ?? [])
-  }, [])
+    if (editableBeginning) {
+      const { data: rows } = await supabase.from('items').select('id, remarks')
+      setRemarks(new Map((rows ?? []).map((i: { id: string; remarks: string | null }) => [i.id, i.remarks ?? ''])))
+    }
+  }, [editableBeginning])
   useEffect(() => {
     load()
   }, [load])
@@ -80,12 +86,13 @@ export function ItemsCatalog({ editableBeginning }: Props) {
               {!editableBeginning && <th>Category</th>}
               <th className="text-right">{editableBeginning ? 'Quantity' : 'Beginning'}</th>
               <th className="text-right">On Hand</th>
+              {editableBeginning && <th>Remarks</th>}
             </tr>
           </thead>
           <tbody>
             {visible.map((i) =>
               editableBeginning ? (
-                <BeginningRow key={i.item_id} item={i} countDate={countDate} />
+                <BeginningRow key={i.item_id} item={i} countDate={countDate} remarks={remarks.get(i.item_id) ?? ''} />
               ) : (
                 <tr key={i.item_id}>
                   <td className="font-mono font-semibold">{i.item_code}</td>
@@ -100,7 +107,7 @@ export function ItemsCatalog({ editableBeginning }: Props) {
             )}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={editableBeginning ? 6 : 7} className="text-center text-slate-400 py-6">
+                <td colSpan={7} className="text-center text-slate-400 py-6">
                   No items.
                 </td>
               </tr>
@@ -114,7 +121,7 @@ export function ItemsCatalog({ editableBeginning }: Props) {
 
 const COUNT_DATE_KEY = 'beginning_count_date'
 
-function BeginningRow({ item, countDate }: { item: StockRow; countDate: string }) {
+function BeginningRow({ item, countDate, remarks }: { item: StockRow; countDate: string; remarks: string }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -188,6 +195,46 @@ function BeginningRow({ item, countDate }: { item: StockRow; countDate: string }
         {error && <div className="text-xs text-red-600 text-left mt-1 whitespace-normal max-w-48">{error}</div>}
       </td>
       <td className={`text-right font-semibold ${Number(item.on_hand) <= 0 ? 'text-red-600' : ''}`}>{formatQty(item.on_hand)}</td>
+      <td>
+        <RemarksCell itemId={item.item_id} value={remarks} />
+      </td>
     </tr>
+  )
+}
+
+/** Item Remarks typed straight into the table: saved on Enter or when you click away; Esc undoes. */
+function RemarksCell({ itemId, value }: { itemId: string; value: string }) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function save(input: HTMLInputElement) {
+    const next = input.value.trim()
+    if (next === value.trim()) return
+    setSaving(true)
+    setError(null)
+    const { error } = await supabase.from('items').update({ remarks: next || null }).eq('id', itemId)
+    setSaving(false)
+    if (error) {
+      setError(errorMessage(error))
+      input.value = value
+    }
+  }
+  return (
+    <>
+      <input
+        key={`${itemId}-${value}`}
+        className={`input w-56 py-1 ${error ? 'border-red-500' : ''}`}
+        disabled={saving}
+        defaultValue={value}
+        onBlur={(e) => save(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+          if (e.key === 'Escape') {
+            e.currentTarget.value = value
+            e.currentTarget.blur()
+          }
+        }}
+      />
+      {error && <div className="text-xs text-red-600 mt-1 whitespace-normal max-w-56">{error}</div>}
+    </>
   )
 }
