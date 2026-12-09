@@ -81,6 +81,15 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
   // Withdraw form
   const [roll, setRoll] = useState<RollRow | null>(null)
   const [rollSearchOpen, setRollSearchOpen] = useState(false)
+  // Core No. suggestions while typing.
+  const [coreOpen, setCoreOpen] = useState(false)
+  const [coreActive, setCoreActive] = useState(-1)
+  const coreRef = useRef<HTMLInputElement>(null)
+  // After a withdrawal is saved, back to Core No. for the next one (once the cleared form has rendered).
+  const [focusCoreTick, setFocusCoreTick] = useState(0)
+  useEffect(() => {
+    if (focusCoreTick) coreRef.current?.focus()
+  }, [focusCoreTick])
   const [date, setDate] = useKeptState(`${k}.date`, today)
   const [qty, setQty] = useKeptState(`${k}.qty`, '')
   const qtyRef = useRef<HTMLInputElement>(null)
@@ -299,6 +308,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
     setCustomer('')
     setWithdrawalNo('')
     setRemarks('')
+    setFocusCoreTick((n) => n + 1)
   }
 
   /** Typing a roll's exact Core No. selects that roll; the box then shows the selected roll's Core No. */
@@ -306,6 +316,32 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
     setCoreQuery(value)
     const q = value.trim().toLowerCase()
     setRoll(q ? (rolls.find((r) => (r.roll_no ?? '').toLowerCase() === q) ?? null) : null)
+    setCoreOpen(true)
+    setCoreActive(-1)
+  }
+
+  // Rolls whose Core No. starts with what's typed first, then ones containing it; rolls with yards left first.
+  const coreSuggestions = useMemo(() => {
+    const q = coreQuery.trim().toLowerCase()
+    if (!q) return []
+    const no = (r: RollRow) => (r.roll_no ?? '').toLowerCase()
+    return rolls
+      .filter((r) => no(r).includes(q))
+      .sort(
+        (a, b) =>
+          Number(!no(a).startsWith(q)) - Number(!no(b).startsWith(q)) ||
+          Number(remaining(a) <= 0) - Number(remaining(b) <= 0) ||
+          no(a).localeCompare(no(b), undefined, { numeric: true }),
+      )
+      .slice(0, 12)
+  }, [coreQuery, rolls])
+
+  function pickCore(r: RollRow) {
+    setRoll(r)
+    setCoreQuery(r.roll_no ?? '')
+    setCoreOpen(false)
+    setCoreActive(-1)
+    setTimeout(() => qtyRef.current?.focus(), 0)
   }
 
   return (
@@ -395,22 +431,65 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
         {/* Row 1: Core No., Item, Roll Width, qty, Withdrawal No., Customer, Date. Row 2: Remarks + button. */}
         <form onSubmit={withdraw} className="space-y-4">
           <div className="flex flex-wrap items-start gap-4">
-            <label className="w-28">
-              <span className="label">Core No.</span>
-              <input
-                className="input"
-                maxLength={10}
-                placeholder="e.g. 2"
-                value={roll ? (roll.roll_no ?? '') : coreQuery}
-                onChange={(e) => typeCoreNo(e.target.value)}
-                onKeyDown={(e) => {
-                  // Core No. already picks the roll, so Tab skips the Item box and goes straight to the quantity.
-                  if (e.key !== 'Tab' || e.shiftKey) return
-                  e.preventDefault()
-                  qtyRef.current?.focus()
-                }}
-              />
-            </label>
+            <div className="w-28 relative">
+              <label>
+                <span className="label">Core No.</span>
+                <input
+                  ref={coreRef}
+                  className="input"
+                  maxLength={10}
+                  placeholder="e.g. 2"
+                  autoComplete="off"
+                  value={roll ? (roll.roll_no ?? '') : coreQuery}
+                  onChange={(e) => typeCoreNo(e.target.value)}
+                  onFocus={() => setCoreOpen(true)}
+                  onBlur={() => setTimeout(() => setCoreOpen(false), 150)}
+                  onKeyDown={(e) => {
+                    const list = roll ? [] : coreSuggestions
+                    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && list.length) {
+                      e.preventDefault()
+                      setCoreOpen(true)
+                      const step = e.key === 'ArrowDown' ? 1 : -1
+                      setCoreActive((i) => (i + step + list.length) % list.length)
+                      return
+                    }
+                    if (e.key === 'Escape') return setCoreOpen(false)
+                    if (e.key === 'Enter') {
+                      // Enter picks the highlighted (or only / exact) roll and moves on to the quantity.
+                      e.preventDefault()
+                      const pick = (coreOpen && list[coreActive]) || (list.length === 1 ? list[0] : null)
+                      if (pick) pickCore(pick)
+                      else if (roll) qtyRef.current?.focus()
+                      return
+                    }
+                    // Core No. already picks the roll, so Tab skips the Item box and goes straight to the quantity.
+                    if (e.key !== 'Tab' || e.shiftKey) return
+                    e.preventDefault()
+                    if (!roll && coreOpen && list[coreActive]) pickCore(list[coreActive])
+                    else qtyRef.current?.focus()
+                  }}
+                />
+              </label>
+              {coreOpen && !roll && coreSuggestions.length > 0 && (
+                <ul className="absolute z-20 mt-1 w-72 max-h-72 overflow-auto rounded border border-slate-200 bg-white shadow-lg text-sm">
+                  {coreSuggestions.map((r, n) => (
+                    <li key={r.roll_id}>
+                      <button
+                        type="button"
+                        className={`w-full text-left px-3 py-1.5 flex justify-between gap-2 ${n === coreActive ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => pickCore(r)}
+                      >
+                        <span>
+                          <span className="font-semibold">{r.roll_no}</span> <span className="font-mono text-slate-500">· {r.item_code}</span>
+                        </span>
+                        <span className={`whitespace-nowrap ${remaining(r) <= 0 ? 'text-red-600' : 'text-slate-600'}`}>{formatQty(remaining(r))}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             <div className="flex-1 min-w-64 relative">
               <span className="label">Item</span>
               {roll ? (
