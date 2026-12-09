@@ -41,6 +41,10 @@ export interface PlanRow {
   item: PlanItem | null
   roll: YardsRoll | null
   quantity: number
+  /** Cleared by an ADMIN in Apply Withdrawals: settled another way, never posted. */
+  cleared?: boolean
+  /** A roll/PC order the warehouse filled from Yards Stock instead (Yards withdrawals under its Job Order). */
+  viaYards?: boolean
   /**
    * Set when `item` is short of stock and a wider roll of the same product is split for it,
    * e.g. 1 × 3431-EGP-YEL-48 → 2 × 3431-EGP-YEL-24: the customer gets `quantity`, the rest
@@ -59,6 +63,8 @@ export interface PlanInput {
   rolls: YardsRoll[]
   /** "JOBORDER|item_id" → quantity on live withdrawals */
   withdrawn: Map<string, number>
+  /** clearKey(jobOrder, Item ID) → note, for lines an ADMIN cleared (settled another way). */
+  cleared?: Map<string, string>
   itemChoice: Record<string, string>
   coreChoice: Record<string, string>
   excluded: Set<string>
@@ -96,8 +102,18 @@ export function parseSize(value: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/** Key of a cleared sales order line: the sheet's Job Order and Item ID. */
+export function clearKey(jobOrder: string, itemId: string) {
+  return `${upper(jobOrder)}|${upper(itemId)}`
+}
+
 export function withdrawnKey(jobOrder: string, itemId: string) {
   return `${upper(jobOrder)}|${itemId}`
+}
+
+/** In the withdrawn map: the part of withdrawnKey(jobOrder, itemId) that came out of Yards Stock. */
+export function yardsWithdrawnKey(jobOrder: string, itemId: string) {
+  return `YARDS|${withdrawnKey(jobOrder, itemId)}`
 }
 
 export function toLookup(text: string): LookupRow[] {
@@ -231,6 +247,32 @@ const sameUnit = (a: string | null, b: string | null) => upper(a ?? '') === uppe
  * that divides evenly into the output's in the same unit, the same length, and enough on hand.
  * The same checks post_split_withdrawal makes. Fewest pieces per roll first (least cutting).
  */
+/** Why a wider roll of the same product (e.g. TM-BLACK-48 for TM-BLACK-24) can't be split for it, or '' if there's none. */
+export function whyNoSplit(output: PlanItem, quantity: number, items: PlanItem[], stockLeft: Map<string, number>): string {
+  const m = output.item_code.match(/^(.*)-\d+$/)
+  if (!m) return ''
+  const prefix = upper(m[1]) + '-'
+  const unit = (u: string | null) => u || '(no unit)'
+  const reasons = items
+    .filter((s) => s.item_id !== output.item_id && upper(s.item_code).startsWith(prefix) && /^\d+$/.test(upper(s.item_code).slice(prefix.length)))
+    .map((s) => {
+      const code = s.item_code
+      if (output.width == null) return `${output.item_code} has no width in Items`
+      if (s.width == null) return `${code} has no width in Items`
+      if (!sameUnit(s.width_unit, output.width_unit)) return `width units differ (${code} ${unit(s.width_unit)}, ${output.item_code} ${unit(output.width_unit)})`
+      const ratio = s.width / output.width
+      if (!Number.isInteger(ratio) || ratio < 2) return ''
+      if (s.length != null && output.length != null && s.length !== output.length) return `lengths differ (${code} ${s.length}, ${output.item_code} ${output.length})`
+      if (s.length != null && output.length != null && !sameUnit(s.length_unit, output.length_unit)) return `length units differ (${code} ${unit(s.length_unit)}, ${output.item_code} ${unit(output.length_unit)})`
+      if (!Number.isInteger(quantity)) return ''
+      const need = Math.ceil(quantity / ratio)
+      const have = stockLeft.get(s.item_id) ?? 0
+      return need > have ? `${code} has ${have} on hand, needs ${need}` : ''
+    })
+    .filter(Boolean)
+  return reasons[0] ?? ''
+}
+
 export function findSplitSource(output: PlanItem, quantity: number, items: PlanItem[], stockLeft: Map<string, number>) {
   const m = output.item_code.match(/^(.*)-\d+$/)
   if (!m || !Number.isInteger(quantity) || output.width == null || !(output.width > 0)) return null
@@ -259,6 +301,7 @@ export function findSplitSource(output: PlanItem, quantity: number, items: PlanI
 /** One screen's worth of decisions for a date range: what can post, and why the rest can't. */
 export function buildPlan(input: PlanInput): PlanRow[] {
   const { orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded } = input
+  const cleared = input.cleared ?? new Map<string, string>()
   const sizeExceptions = input.sizeExceptions ?? new Set<string>()
   const itemByCode = new Map(items.map((i) => [upper(i.item_code), i]))
   const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
@@ -279,10 +322,24 @@ export function buildPlan(input: PlanInput): PlanRow[] {
 
   for (const order of rangeOrders) {
     const orderLookup = lookupById.get(upper(order.itemId)) ?? []
+    const clearNote = cleared.get(clearKey(order.jobOrder, order.itemId))
+    if (clearNote !== undefined && orderLookup.length) {
+      const quantity = Number((order.quantity ?? '').replace(/,/g, '')) || 0
+      plan.push({
+        order, quantity, item: null, roll: null, candidates: [...new Set(orderLookup.map((l) => l.itemCode).filter(Boolean))],
+        target: 'stock', state: 'done', cleared: true, note: clearNote || 'Cleared',
+      })
+      continue
+    }
     const liveQuantity = (lookupRows: { itemCode: string }[]) => {
       const keys = lookupRows.flatMap((l) => itemByCode.get(upper(l.itemCode)) ?? []).map((i) => withdrawnKey(order.jobOrder, i.item_id))
       return keys.map((k) => withdrawn.get(k)).find((q) => q !== undefined)
     }
+    // Of that, what came out of Yards Stock.
+    const yardsQuantity = (lookupRows: { itemCode: string }[]) =>
+      lookupRows
+        .flatMap((l) => itemByCode.get(upper(l.itemCode)) ?? [])
+        .reduce((sum, i) => sum + (withdrawn.get(yardsWithdrawnKey(order.jobOrder, i.item_id)) ?? 0), 0)
 
     const match = matchOrder(order, orderLookup, sizeExceptions.has(upper(order.itemId)))
     if (!match) {
@@ -306,6 +363,18 @@ export function buildPlan(input: PlanInput): PlanRow[] {
     const { candidates, kind: target } = match
     const row = { ...base, target, candidates }
     const posted = liveQuantity(candidates.map((itemCode) => ({ itemCode })))
+    // A roll/PC order the warehouse filled by joining rolls from Yards Stock, logged there under
+    // the same Job Order: settled, once the stock withdrawal (if any) is voided.
+    const fromYards = target === 'stock' && posted !== undefined ? yardsQuantity(candidates.map((itemCode) => ({ itemCode }))) : 0
+    if (fromYards > 0) {
+      const fromStock = posted! - fromYards
+      if (Math.abs(fromStock) < 1e-9) {
+        plan.push({ ...row, state: 'done', viaYards: true, note: `Withdrawn from Yards Stock instead (${fromYards} yd)` })
+      } else {
+        plan.push({ ...row, state: 'changed', note: `Also withdrawn from Yards Stock (${fromYards} yd) — void the stock withdrawal of ${fromStock}` })
+      }
+      continue
+    }
     if (posted === quantity) {
       plan.push({ ...row, state: 'done', note: 'Already withdrawn' })
       continue
@@ -367,7 +436,8 @@ export function buildPlan(input: PlanInput): PlanRow[] {
       // Short of this size: split a wider roll of the same product for it, if there's one in stock.
       const split = findSplitSource(item, quantity, items, stockLeft)
       if (!split) {
-        plan.push({ ...row, item, state: 'blocked', note: `Not enough stock: ${left} on hand` })
+        const why = whyNoSplit(item, quantity, items, stockLeft)
+        plan.push({ ...row, item, state: 'blocked', note: `Not enough stock: ${left} on hand${why ? ` — ${why}` : ''}` })
         continue
       }
       if (!claim(item.item_id)) {

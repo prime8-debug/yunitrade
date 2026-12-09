@@ -1,6 +1,6 @@
 import { loadSalesHandover, withoutHandedOver } from './michaelWithdrawals.ts'
 import { toOrders } from './salesSheet.ts'
-import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
+import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, yardsWithdrawnKey, clearKey, type PlanItem, type PlanRow, type YardsRoll } from './salesWithdrawals.ts'
 
 export const AUTO_REMARK = 'Auto from Sales Orders'
 export const SALES_URL_KEY = 'sales_sheet_csv_url'
@@ -107,11 +107,30 @@ async function loadWithdrawnBatch(db: Db, jobOrders: string[], rolls: YardsRoll[
   const rollItem = new Map(rolls.map((r) => [r.roll_id, r.item_id]))
   for (const y of yardsRows) {
     const itemId = rollItem.get(y.roll_id)
-    if (itemId && !reversed.has(y.id)) add(y.withdrawal_no, itemId, -Number(y.quantity))
+    if (itemId && !reversed.has(y.id)) {
+      add(y.withdrawal_no, itemId, -Number(y.quantity))
+      const yk = yardsWithdrawnKey(y.withdrawal_no, itemId)
+      done.set(yk, (done.get(yk) ?? 0) - Number(y.quantity))
+    }
   }
 }
 
-/** "JOBORDER|item_id" → quantity live (not voided) on a withdrawal, from main stock or Yards. */
+/** Sales order lines an ADMIN cleared in Apply Withdrawals: clearKey → note. Empty before migration 0037. */
+export async function loadCleared(db: Db): Promise<Map<string, string>> {
+  const { data, error } = await db.from('sales_order_clears').select('job_order, item_id, note')
+  if (error) {
+    // Before migration 0037 the table doesn't exist yet: nothing is cleared.
+    if (/sales_order_clears/.test(error.message)) return new Map()
+    throw new Error(error.message)
+  }
+  // deno-lint-ignore no-explicit-any
+  return new Map((data ?? []).map((c: any) => [clearKey(c.job_order, c.item_id), c.note ?? '']))
+}
+
+/**
+ * "JOBORDER|item_id" → quantity live (not voided) on a withdrawal, from main stock or Yards;
+ * the Yards part is also under yardsWithdrawnKey ("YARDS|JOBORDER|item_id").
+ */
 export async function loadWithdrawn(db: Db, jobOrders: string[], rolls: YardsRoll[]): Promise<Map<string, number>> {
   const done = new Map<string, number>()
   const batches: Promise<void>[] = []
@@ -164,7 +183,8 @@ export async function runAutoWithdrawals(db: Db, fetchText: (url: string) => Pro
   const jobOrders = [...new Set(orders.filter((o) => o.date >= start && o.date <= today).map((o) => o.jobOrder))]
   const withdrawn = await loadWithdrawn(db, jobOrders, rolls)
   const sizeExceptions = parseSizeExceptions(settings.get(SIZE_EXCEPTIONS_KEY))
-  const plan = buildPlan({ orders, lookup, from: start, to: today, items, rolls, withdrawn, itemChoice: {}, coreChoice: {}, excluded: new Set(), sizeExceptions })
+  const cleared = await loadCleared(db)
+  const plan = buildPlan({ orders, lookup, from: start, to: today, items, rolls, withdrawn, cleared, itemChoice: {}, coreChoice: {}, excluded: new Set(), sizeExceptions })
 
   const ready = plan.filter((p) => p.state === 'ready')
   const held = plan.filter((p) => p.state === 'input' || p.state === 'blocked' || p.state === 'changed')

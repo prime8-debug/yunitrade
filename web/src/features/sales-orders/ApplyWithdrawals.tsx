@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { errorMessage, supabase } from '../../lib/supabase'
 import { formatQty, type StockRow } from '../../lib/types'
 import { refreshSalesOrders, useSalesOrdersState } from '../../lib/useSalesOrders'
-import { AUTO_START_KEY, LOOKUP_URL_KEY, SALES_EXCLUDED_KEY, SIZE_EXCEPTIONS_KEY, loadWithdrawn, salesExcludedIds, withoutExcluded } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
+import { AUTO_START_KEY, LOOKUP_URL_KEY, SALES_EXCLUDED_KEY, SIZE_EXCEPTIONS_KEY, loadCleared, loadWithdrawn, salesExcludedIds, withoutExcluded } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 import { loadSalesHandover, withoutHandedOver, type SalesHandover } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
-import { buildPlan, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
+import { buildPlan, clearKey, parseSizeExceptions, splitParams, toLookup, withdrawalParams, withdrawnKey, type LookupRow, type PlanRow, type YardsRoll } from './salesWithdrawals'
 import { useKeptState } from '../../lib/useKeptState'
 import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 
@@ -36,6 +36,7 @@ export function ApplyWithdrawals() {
   const [items, setItems] = useState<StockRow[]>([])
   const [rolls, setRolls] = useState<YardsRoll[]>([])
   const [withdrawn, setWithdrawn] = useState<Map<string, number>>(new Map())
+  const [cleared, setCleared] = useState<Map<string, string>>(new Map())
   const [hideDone, setHideDone] = useKeptState('apply.hideDone', true)
   const [from, setFrom] = useKeptState('apply.from', today)
   const [query, setQuery] = useKeptState('apply.query', '')
@@ -100,7 +101,8 @@ export function ApplyWithdrawals() {
       ])
       if (stockError || rollError) throw new Error(errorMessage(stockError ?? rollError))
       const nextRolls = (rollData as YardsRoll[]) ?? []
-      const nextWithdrawn = await loadWithdrawn(supabase, rangeJobOrders, nextRolls)
+      const [nextWithdrawn, nextCleared] = await Promise.all([loadWithdrawn(supabase, rangeJobOrders, nextRolls), loadCleared(supabase)])
+      setCleared(nextCleared)
       setLookup(nextLookup)
       setItems((stock as StockRow[]) ?? [])
       setRolls(nextRolls)
@@ -117,8 +119,8 @@ export function ApplyWithdrawals() {
   }, [load])
 
   const plan = useMemo(
-    () => buildPlan({ orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions }),
-    [orders, lookup, from, to, items, rolls, withdrawn, itemChoice, coreChoice, excluded, sizeExceptions],
+    () => buildPlan({ orders, lookup, from, to, items, rolls, withdrawn, cleared, itemChoice, coreChoice, excluded, sizeExceptions }),
+    [orders, lookup, from, to, items, rolls, withdrawn, cleared, itemChoice, coreChoice, excluded, sizeExceptions],
   )
   // The filter narrows both the list and what Post sends, so only what you see is posted.
   const matches = (p: PlanRow) => {
@@ -129,7 +131,30 @@ export function ApplyWithdrawals() {
   const options = useMemo(() => filterOptions(plan.map((p) => p.order), (o) => o.itemId, (o) => o.itemDescription), [plan])
   const toPost = plan.filter((p) => p.state === 'ready' && !excluded.has(p.order.key) && matches(p))
   const count = (state: PlanRow['state']) => plan.filter((p) => p.state === state).length
-  const shown = plan.filter((p) => (!hideDone || p.state !== 'done') && matches(p))
+  // Orders filled from Yards Stock instead live in their own list below, not in the main table.
+  const shown = plan.filter((p) => !p.viaYards && !p.cleared && (!hideDone || p.state !== 'done') && matches(p))
+  const viaYards = plan.filter((p) => p.viaYards && matches(p))
+  const clearedRows = plan.filter((p) => p.cleared && matches(p))
+
+  // Clear: a line settled another way (e.g. joined rolls from Yards Stock) is never posted, here or by the automatic job.
+  async function clearRow(p: PlanRow) {
+    const note = window.prompt(`Clear ${p.order.jobOrder} · ${p.order.itemId}? It won't be posted, here or automatically.
+Note (why):`, 'Settled from Yards Stock')
+    if (note === null) return
+    const { error } = await supabase.from('sales_order_clears').insert({ job_order: p.order.jobOrder.trim(), item_id: p.order.itemId.trim(), note: note.trim() || null })
+    if (error) return setError(/sales_order_clears/.test(error.message) ? 'Run migration 0037 in Supabase first.' : errorMessage(error))
+    setCleared((m) => new Map(m).set(clearKey(p.order.jobOrder, p.order.itemId), note.trim()))
+  }
+  async function undoClear(p: PlanRow) {
+    if (!window.confirm(`Undo clear of ${p.order.jobOrder} · ${p.order.itemId}? It goes back to the list and can be posted again.`)) return
+    const { error } = await supabase.from('sales_order_clears').delete().eq('job_order', p.order.jobOrder.trim()).eq('item_id', p.order.itemId.trim())
+    if (error) return setError(errorMessage(error))
+    setCleared((m) => {
+      const next = new Map(m)
+      next.delete(clearKey(p.order.jobOrder, p.order.itemId))
+      return next
+    })
+  }
 
   function changeRange(nextFrom: string, nextTo: string) {
     setFrom(nextFrom)
@@ -373,7 +398,14 @@ export function ApplyWithdrawals() {
                     )}
                     {p.target === 'stock' && p.candidates.length === 1 && <span className="font-mono">{p.candidates[0]}</span>}
                   </td>
-                  <td className={`text-sm ${rowError ? 'text-red-600' : STATE_STYLE[p.state]}`}>{rowError ?? (p.note || 'Ready')}</td>
+                  <td className={`text-sm ${rowError ? 'text-red-600' : STATE_STYLE[p.state]}`}>
+                    {rowError ?? (p.note || 'Ready')}
+                    {p.state !== 'done' && (
+                      <button type="button" className="ml-2 text-xs text-slate-500 underline hover:text-slate-800" onClick={() => clearRow(p)} title="Settled another way: never post this line">
+                        Clear
+                      </button>
+                    )}
+                  </td>
                 </tr>
               )
             })}
@@ -387,6 +419,86 @@ export function ApplyWithdrawals() {
           </tbody>
         </table>
       </div>
+
+      {viaYards.length > 0 && (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">Withdrawn from Yards Stock instead ({viaYards.length})</summary>
+          <p className="text-xs text-slate-500 mt-1 mb-2">
+            Roll / PC orders the warehouse filled from Yards Stock, logged there under the same Job Order, with no stock withdrawal left. They count as done and are never posted.
+          </p>
+          <div className="card overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Job Order</th>
+                  <th>Customer</th>
+                  <th>Item ID</th>
+                  <th className="text-right">Qty</th>
+                  <th>Unit</th>
+                  <th>Item</th>
+                  <th>Yards Stock</th>
+                </tr>
+              </thead>
+              <tbody>
+                {viaYards.map((p) => (
+                  <tr key={p.order.key}>
+                    <td className="whitespace-nowrap">{p.order.date}</td>
+                    <td className="font-mono font-semibold whitespace-nowrap">{p.order.jobOrder}</td>
+                    <td>{p.order.customer}</td>
+                    <td className="font-mono">{p.order.itemId}</td>
+                    <td className="text-right">{formatQty(p.quantity)}</td>
+                    <td>{p.order.unit}</td>
+                    <td className="font-mono">{p.candidates.join(' / ')}</td>
+                    <td className="text-sm text-slate-600">{p.note.replace(/^Withdrawn from Yards Stock instead /, '')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+
+      {clearedRows.length > 0 && (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">Cleared ({clearedRows.length})</summary>
+          <p className="text-xs text-slate-500 mt-1 mb-2">Lines settled another way. They count as done and are never posted; Undo puts one back in the list.</p>
+          <div className="card overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Job Order</th>
+                  <th>Customer</th>
+                  <th>Item ID</th>
+                  <th className="text-right">Qty</th>
+                  <th>Unit</th>
+                  <th>Note</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {clearedRows.map((p) => (
+                  <tr key={p.order.key}>
+                    <td className="whitespace-nowrap">{p.order.date}</td>
+                    <td className="font-mono font-semibold whitespace-nowrap">{p.order.jobOrder}</td>
+                    <td>{p.order.customer}</td>
+                    <td className="font-mono">{p.order.itemId}</td>
+                    <td className="text-right">{formatQty(p.quantity)}</td>
+                    <td>{p.order.unit}</td>
+                    <td className="text-sm text-slate-600">{p.note}</td>
+                    <td>
+                      <button type="button" className="text-xs text-blue-600 underline" onClick={() => undoClear(p)}>
+                        Undo
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </div>
   )
 }
