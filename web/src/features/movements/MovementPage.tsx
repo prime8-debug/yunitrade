@@ -11,6 +11,7 @@ import type { MovementConfig } from './configs'
 import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 import { CHECK_SELECT, CheckBadge, SOURCE_STYLE, WithdrawalSource, withdrawalSource, type CheckInfo } from '../withdraw/withdrawalLabels'
 import { useKeptState, useKeptItem } from '../../lib/useKeptState'
+import { EditWithdrawalDialog, editWithdrawalParams, toEditValues } from '../../components/EditWithdrawalDialog'
 
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD in local time
 
@@ -370,6 +371,9 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     setMessage(null)
   }
 
+  // Withdraw (ADMIN): the entry being edited.
+  const [editingRow, setEditingRow] = useState<RecentRow | null>(null)
+
   async function voidEntry(row: RecentRow) {
     const reason = window.prompt(`Void this ${config.title.toLowerCase()} for ${row.item?.item_code} × ${formatQty(row.quantity)}?\nReason:`)
     if (reason === null) return
@@ -509,6 +513,21 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
 
   return (
     <div className="space-y-6">
+      {editingRow && (
+        <EditWithdrawalDialog
+          title={`${editingRow.item?.item_code ?? ''} · ${editingRow.entry_date}`}
+          initial={toEditValues(editingRow as unknown as Record<string, unknown>, Number(editingRow.quantity))}
+          showSize
+          onSave={async (v) => {
+            const { error } = await supabase.rpc('edit_withdrawal', editWithdrawalParams(editingRow.id, v))
+            if (error) return /edit_withdrawal/.test(error.message) ? 'Run migration 0038 in Supabase first.' : errorMessage(error)
+            setMessage({ kind: 'ok', text: `Updated the withdrawal of ${editingRow.item?.item_code ?? 'the item'}.` })
+            loadRecent()
+            return null
+          }}
+          onClose={() => setEditingRow(null)}
+        />
+      )}
       {!hideTitle && <h1 className="page-title">{config.title}</h1>}
 
       {canSendToYards ? (
@@ -689,6 +708,11 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                       </td>
                     )}
                     <td className="text-right whitespace-nowrap no-underline">
+                      {isAdmin && !r.split && config.table === 'withdrawals' && (
+                        <button className="text-xs text-blue-600 underline mr-3" onClick={() => setEditingRow(r)}>
+                          Edit
+                        </button>
+                      )}
                       {isAdmin && !r.split && (
                         <button className="text-xs text-red-600 underline" onClick={() => voidEntry(r)}>
                           Void

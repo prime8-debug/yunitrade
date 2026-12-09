@@ -8,6 +8,7 @@ import { isSuggestionPick, matchJobOrders, useSalesOrders } from '../../lib/useS
 import { formatQty, type StockRow } from '../../lib/types'
 import type { RollLedgerConfig } from './rollLedgerConfigs'
 import { useKeptState } from '../../lib/useKeptState'
+import { EditWithdrawalDialog, editRollWithdrawalParams, toEditValues } from '../../components/EditWithdrawalDialog'
 
 const today = () => new Date().toLocaleDateString('en-CA')
 
@@ -42,6 +43,17 @@ interface LatestWithdrawal {
  * separate from the main items/inventory_transactions stock — see the
  * migration comment for why (open business question, plan §44).
  */
+interface RollWithdrawal {
+  id: string
+  transaction_date: string
+  /** Negative: yards / quantity taken off the roll. */
+  quantity: number
+  customer: string | null
+  withdrawal_no: string | null
+  remarks: string | null
+  roll: { roll_no: string | null; item: { item_code: string; description: string } | null } | null
+}
+
 export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerConfig; mode?: 'all' | 'add' | 'withdraw' }) {
   const { isAdmin } = useAuth()
   const showAdd = mode !== 'withdraw'
@@ -134,6 +146,32 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
     load()
   }, [load])
   useRealtime([config.rollTable, config.transactionsTable], load)
+
+  // Withdraw tab: the latest withdrawals from these rolls, which an ADMIN can edit.
+  const kind: 'yards' | 'partial' = config.rollTable === 'yards_rolls' ? 'yards' : 'partial'
+  const [recentWithdrawals, setRecentWithdrawals] = useState<RollWithdrawal[]>([])
+  const [editingWithdrawal, setEditingWithdrawal] = useState<RollWithdrawal | null>(null)
+  const loadRecentWithdrawals = useCallback(async () => {
+    if (!showWithdraw) return
+    const fk = kind === 'yards' ? 'roll_id' : 'partial_roll_id'
+    const { data, error } = await supabase
+      .from(config.transactionsTable)
+      .select(`id, transaction_date, quantity, customer, withdrawal_no, remarks, created_at, roll:${config.rollTable}!${fk}(roll_no, item:items(item_code, description))`)
+      .eq('transaction_type', 'WITHDRAWAL')
+      .order('transaction_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(50)
+    if (error) return
+    const rows = (data as unknown as RollWithdrawal[]) ?? []
+    // Voided ones (with a reversal) drop off.
+    const { data: rev } = await supabase.from(config.transactionsTable).select('reversal_of').in('reversal_of', rows.map((w) => w.id))
+    const reversed = new Set(((rev as { reversal_of: string }[]) ?? []).map((x) => x.reversal_of))
+    setRecentWithdrawals(rows.filter((w) => !reversed.has(w.id)))
+  }, [showWithdraw, kind, config.transactionsTable, config.rollTable])
+  useEffect(() => {
+    loadRecentWithdrawals()
+  }, [loadRecentWithdrawals])
+  useRealtime(showWithdraw ? [config.transactionsTable] : [], loadRecentWithdrawals)
 
   const remaining = (r: RollRow) => Number(r[config.remainingField] ?? 0)
 
@@ -497,6 +535,71 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
           {saveMsg && <p className={`text-sm ${saveMsg.kind === 'ok' ? 'text-green-700' : 'text-red-600'}`}>{saveMsg.text}</p>}
         </form>
       </div>
+      )}
+
+      {showWithdraw && (
+        <div>
+          <h2 className="font-semibold text-slate-700 mb-2">Recent withdrawals</h2>
+          <div className="card overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Item Code</th>
+                  <th>Roll No.</th>
+                  <th className="text-right">{config.unitLabel}</th>
+                  <th>Withdrawal No.</th>
+                  <th>Customer</th>
+                  <th>Remarks</th>
+                  {isAdmin && <th />}
+                </tr>
+              </thead>
+              <tbody>
+                {recentWithdrawals.map((w) => (
+                  <tr key={w.id}>
+                    <td className="whitespace-nowrap">{w.transaction_date}</td>
+                    <td className="font-mono font-semibold">{w.roll?.item?.item_code}</td>
+                    <td>{w.roll?.roll_no}</td>
+                    <td className="text-right">{formatQty(-Number(w.quantity))}</td>
+                    <td className="font-mono whitespace-nowrap">{w.withdrawal_no}</td>
+                    <td>{w.customer}</td>
+                    <td className="text-sm text-slate-600">{w.remarks}</td>
+                    {isAdmin && (
+                      <td className="text-right">
+                        <button className="text-xs text-blue-600 underline" onClick={() => setEditingWithdrawal(w)}>
+                          Edit
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {recentWithdrawals.length === 0 && (
+                  <tr>
+                    <td colSpan={isAdmin ? 8 : 7} className="text-center text-slate-400 py-6">
+                      No withdrawals yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {editingWithdrawal && (
+        <EditWithdrawalDialog
+          title={`${editingWithdrawal.roll?.item?.item_code ?? ''} · Roll ${editingWithdrawal.roll?.roll_no ?? ''}`}
+          initial={toEditValues(editingWithdrawal as unknown as Record<string, unknown>, -Number(editingWithdrawal.quantity))}
+          quantityLabel={config.unitLabel}
+          onSave={async (v) => {
+            const { error } = await supabase.rpc('edit_roll_withdrawal', editRollWithdrawalParams(kind, editingWithdrawal.id, v))
+            if (error) return /edit_roll_withdrawal/.test(error.message) ? 'Run migration 0038 in Supabase first.' : errorMessage(error)
+            loadRecentWithdrawals()
+            load()
+            return null
+          }}
+          onClose={() => setEditingWithdrawal(null)}
+        />
       )}
 
       <div>
