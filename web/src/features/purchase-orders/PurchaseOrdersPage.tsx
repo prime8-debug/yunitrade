@@ -119,6 +119,7 @@ const ORDER_FIELDS: RecordField[] = [
   { name: 'width', label: 'Width', type: 'number' },
   { name: 'length', label: 'Length', type: 'number' },
   { name: 'quantity', label: 'Qty', type: 'number' },
+  { name: 'unit', label: 'Unit' },
   { name: 'status', label: 'Status', type: 'select', required: true, options: ['Ordered', 'Partially Shipped', 'Shipped', 'Received', 'Cancelled'] },
   { name: 'remarks', label: 'Remarks', wide: true },
   // Filled in with Follow up once the order is 30 days old (kept as is when the order is edited).
@@ -180,6 +181,7 @@ const ORDER_FORM_ROWS = [
   ],
   [
     { name: 'quantity', className: 'w-40' },
+    { name: 'unit', className: 'w-28' },
     { name: 'width', className: 'w-28' },
     { name: 'length', className: 'w-28' },
     { name: 'status', className: 'w-48' },
