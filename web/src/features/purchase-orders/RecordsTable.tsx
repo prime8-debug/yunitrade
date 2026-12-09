@@ -3,7 +3,6 @@ import { FilterInput, filterOptions, sameCode } from '../../components/FilterInp
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { formatQty } from '../../lib/types'
-import { usePoItems } from '../../lib/usePoItems'
 import { isSuggestionPick } from '../../lib/useSalesOrders'
 import { useKeptState } from '../../lib/useKeptState'
 
@@ -15,7 +14,7 @@ export interface RecordField {
   required?: boolean
   /**
    * Suggest values already used elsewhere (PO numbers, suppliers, our item codes), or
-   * 'sales_code': codes from the Items sheet — picking one fills description, width and length.
+   * 'sales_code': codes from the Items tab (Inventory) — picking one fills description, width and length.
    */
   suggest?: 'po_no' | 'supplier' | 'item_code' | 'sales_code'
   /** After a suggestion is picked from the list (not typed), put the cursor in this field. */
@@ -94,7 +93,25 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [suggestions, setSuggestions] = useState<Record<string, string[]>>({})
   const usesSheetItems = fields.some((f) => f.suggest === 'sales_code')
-  const { items: sheetItems } = usePoItems(usesSheetItems)
+  // Item codes from the Items tab (Inventory work area): code, description and size.
+  const [sheetItems, setSheetItems] = useState<{ code: string; description: string; width: string; length: string }[]>([])
+  useEffect(() => {
+    if (!usesSheetItems) return
+    let cancelled = false
+    supabase
+      .from('items')
+      .select('item_code, description, width, length')
+      .eq('active', true)
+      .order('item_code')
+      .then(({ data }) => {
+        if (cancelled) return
+        const str = (v: unknown) => (v == null ? '' : String(v))
+        setSheetItems((data ?? []).map((r) => ({ code: r.item_code, description: str(r.description), width: str(r.width), length: str(r.length) })))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [usesSheetItems, editingId])
   const sheetItemByCode = useMemo(() => new Map(sheetItems.map((i) => [i.code.toUpperCase(), i])), [sheetItems])
 
   const load = useCallback(async () => {
@@ -185,7 +202,7 @@ export function RecordsTable({ table, noun, fields, dateField, statusIn, statusN
   async function changeField(name: string, value: string) {
     setForm((f) => ({ ...f, [name]: value }))
 
-    // Picking an Items sheet code fills its description and size (all still editable).
+    // Picking an item code fills its description and size (all still editable).
     if (fields.find((f) => f.name === name)?.suggest === 'sales_code') {
       const item = sheetItemByCode.get(value.trim().toUpperCase())
       if (item) {

@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
 import { errorMessage } from '../../lib/supabase'
 import { refreshPoItems, savePoItemsUrl, usePoItems } from '../../lib/usePoItems'
 import { RecordsTable, type RecordAction, type RecordField } from './RecordsTable'
@@ -94,20 +93,6 @@ function ItemsSheetLink() {
           {saveError && <div className="text-sm text-red-600">{saveError}</div>}
         </form>
       )}
-    </div>
-  )
-}
-
-/** On Orders: only speaks up when the suggestions can't work. */
-function ItemsSheetNotice() {
-  const { url, error } = usePoItems()
-  if (url !== null && !error) return null
-  return (
-    <div className="mb-3 text-xs text-amber-700">
-      {url === null ? 'Item Code suggestions are off — no item codes sheet link is saved.' : `Item codes couldn't load: ${error}`}{' '}
-      <Link to="/po/settings" className="underline">
-        Open Settings
-      </Link>
     </div>
   )
 }
@@ -236,7 +221,6 @@ export function PurchaseOrdersPage({ section: tab }: { section: SubTab }) {
     <div>
       <h1 className="page-title">{TABS.find((t) => t.id === tab)?.label}</h1>
 
-      {tab === 'orders' && <ItemsSheetNotice />}
       {tab === 'settings' && <ItemsSheetLink />}
       {tab === 'orders' && (
         <RecordsTable key="orders" table="purchase_orders" noun="Order" fields={ORDER_FIELDS} formRows={ORDER_FORM_ROWS} dateField="po_date" emptyText="No purchase orders yet." />

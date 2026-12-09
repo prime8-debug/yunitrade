@@ -681,6 +681,8 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
         />
       )}
 
+      {/* Withdraw → Yards shows only Recent withdrawals; the rolls list stays on Yards Stock. */}
+      {!(mode === 'withdraw' && kind === 'yards') && (
       <div>
         <h2 className="font-semibold text-slate-700 mb-2">{config.title} Rolls</h2>
         <div className="mb-2 flex items-center gap-2">
@@ -781,6 +783,7 @@ export function RollLedgerPanel({ config, mode = 'all' }: { config: RollLedgerCo
           </table>
         </div>
       </div>
+      )}
     </div>
   )
 }
