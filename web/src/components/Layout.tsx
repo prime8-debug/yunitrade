@@ -80,7 +80,7 @@ export function Layout({ workspace = 'inventory' }: { workspace?: Workspace }) {
         </button>
       </header>
 
-      <aside className={`${open ? 'block' : 'hidden'} md:block md:w-56 shrink-0 ${theme.aside} md:min-h-screen flex-col`}>
+      <aside className={`${open ? 'block' : 'hidden'} md:block md:w-56 shrink-0 ${theme.aside} md:sticky md:top-0 md:h-screen md:overflow-y-auto flex-col`}>
         <div className="hidden md:block px-4 pt-5 pb-4">
           <div className="font-bold text-white text-lg">YUNITRADE</div>
           <div className={`text-xs uppercase tracking-wide ${theme.muted}`}>{theme.name}</div>
