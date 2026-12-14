@@ -87,6 +87,14 @@ const APPLIED_STATUSES = new Set(['DELIVERY', 'PICK-UP', 'WAITING'])
 /** Sheet Item IDs that can still be withdrawn when sales leaves the width and length blank. */
 const NO_SIZE_ITEM_IDS = /^(SR|NR)_|^DTF$/
 
+/**
+ * MAGNET: sales writes the 24 in roll as 24 or 24.4 in. A whole roll (24 × 30 M, Unit ROLLS) is
+ * withdrawn like any roll; an order with no length is a cut under 30 m, so it waits for a Core No.
+ * and comes off that roll's yards like a Yards order, by its Quantity (column L).
+ */
+const MAGNET_ITEM_IDS = /^MAGNET/
+const MAGNET_WIDTH_SLACK = 0.5
+
 const upper = (s: string) => s.trim().toUpperCase().replace(/\s+/g, ' ')
 
 /** "48", "0.375", "3/8" and "1-1/4" → a number; blank or anything else → null. */
@@ -170,12 +178,22 @@ export function matchOrder(order: OrderRow, lookup: LookupRow[], sizeException =
   const width = parseSize(order.width)
   const length = parseSize(order.length)
   const unit = upper(order.unit ?? '')
+  const magnet = MAGNET_ITEM_IDS.test(id)
+  const sameWidth = (w: number | null) =>
+    w === width || (magnet && w !== null && width !== null && Math.abs(w - width) <= MAGNET_WIDTH_SLACK)
+
+  // A MAGNET cut (no length): its Quantity comes off the roll picked by Core No.
+  if (magnet && length === null) {
+    const fit = codes(width === null ? rows : rows.filter((l) => sameWidth(l.width)))
+    const candidates = fit.length ? fit : codes(rows)
+    return candidates.length ? { kind: 'yards', candidates, quantity } : manual('Lookup row has no ITEMCODE IN FRONTEND')
+  }
 
   // Part of a roll: comes out of Yards Stock. The Core No. picks the exact roll, so a width
   // that isn't on the lookup falls back to any of this item's codes instead of stopping here.
   if (unit === 'YDS') {
-    const sameWidth = codes(width === null ? rows : rows.filter((l) => l.width === width))
-    const candidates = sameWidth.length ? sameWidth : codes(rows)
+    const widthCodes = codes(width === null ? rows : rows.filter((l) => l.width === width))
+    const candidates = widthCodes.length ? widthCodes : codes(rows)
     return candidates.length ? { kind: 'yards', candidates, quantity } : manual('Lookup row has no ITEMCODE IN FRONTEND')
   }
   if (!unit) return manual('Sales order has no unit')
@@ -184,7 +202,7 @@ export function matchOrder(order: OrderRow, lookup: LookupRow[], sizeException =
   const byDescription = () => rows.filter((l) => upper(l.description) === upper(order.itemDescription))
 
   if (width !== null && length !== null) {
-    let found = rows.filter((l) => l.width === width && l.length === length)
+    let found = rows.filter((l) => sameWidth(l.width) && l.length === length)
     if (found.length === 0) {
       if (!sizeException) return manual(`Size ${order.width} × ${order.length} isn't on the lookup`)
       found = byDescription()
