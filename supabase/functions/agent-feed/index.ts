@@ -53,7 +53,7 @@ Deno.serve(async (req) => {
       all(() => db.from('withdrawals').select('id, withdrawal_no, customer').gte('entry_date', since)),
       all(() => db.from('receipts').select('id, mrr_no, supplier').gte('entry_date', since)),
       db.from('auto_withdrawal_runs').select('ran_at, status, posted, held, failed, message, details').order('ran_at', { ascending: false }).limit(1).maybeSingle(),
-      all(() => db.from('purchase_orders').select('po_no, po_date, supplier, item_code, description, quantity, unit, eta, status').not('status', 'in', '("Received","Cancelled")')),
+      all(() => db.from('purchase_orders').select('id, po_no, po_date, supplier, item_code, description, quantity, unit, eta, status, followed_up_on, follow_up_remarks').not('status', 'in', '("Received","Cancelled")')),
       all(() => db.from('po_shipments').select('po_no, supplier, item_code, description, quantity, unit, ship_date, eta, status').neq('status', 'Received')),
     ])
     if (year.error) throw new Error(year.error.message)

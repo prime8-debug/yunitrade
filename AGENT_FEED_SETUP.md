@@ -58,6 +58,18 @@ supabase functions deploy agent-feed --no-verify-jwt --use-api --project-ref qms
 
 The secret stays the same. It is still read-only.
 
+## Purchase order follow-ups (update)
+
+The feed also sends each open purchase order's id, Followed up date and Follow-up Remarks, so Hivedesk's Pica can
+tell you on Telegram when an order needs a follow-up (the same 30-day rule as the Purchase Orders card). After
+pulling this change, redeploy:
+
+```
+supabase functions deploy agent-feed --no-verify-jwt --use-api --project-ref qmsrlhvvfgqdbtgcjueo
+```
+
+The secret stays the same. It is still read-only.
+
 ## Stopping it
 
 Remove the two lines from Hivedesk's `.env`, or change the password:
