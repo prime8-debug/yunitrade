@@ -3,6 +3,7 @@ import { FilterInput, filterOptions, sameCode } from '../../components/FilterInp
 import { useAuth } from '../../auth/AuthProvider'
 import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
+import { loadEndingBalances } from '../../lib/endingBalances'
 import { useStockYear, yearFilter } from '../../lib/useStockYear'
 import { formatQty } from '../../lib/types'
 import { CHECK_SELECT, CheckBadge, WithdrawalSource, withdrawalSource, type CheckInfo, type CheckStatus } from './withdrawalLabels'
@@ -10,6 +11,7 @@ import { useKeptState } from '../../lib/useKeptState'
 
 interface Row extends CheckInfo {
   id: string
+  item_id: string
   entry_date: string
   quantity: number
   withdrawal_no: string | null
@@ -47,6 +49,8 @@ export function VerifyWithdrawalsPage() {
   const year = useStockYear()
   const [view, setView] = useKeptState<CheckStatus>('verify.view', 'unchecked')
   const [rows, setRows] = useState<Row[]>([])
+  // Each withdrawal's item balance right after it (withdrawal id → balance).
+  const [balances, setBalances] = useState<Record<string, number>>({})
   const [counts, setCounts] = useState<Partial<Record<CheckStatus, number>>>({})
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useKeptState('verify.query', '')
@@ -72,7 +76,7 @@ export function VerifyWithdrawalsPage() {
     const list = inRange(
       supabase
         .from('withdrawals')
-        .select(`id, entry_date, quantity, withdrawal_no, customer, remarks, description, width, width_unit, length, length_unit, item:items(item_code, description), ${CHECK_SELECT}`)
+        .select(`id, item_id, entry_date, quantity, withdrawal_no, customer, remarks, description, width, width_unit, length, length_unit, item:items(item_code, description), ${CHECK_SELECT}`)
         .is('voided_at', null)
         .eq('check_status', view),
     )
@@ -94,15 +98,19 @@ export function VerifyWithdrawalsPage() {
         text: missing ? 'Run migration 0034_withdrawal_verification.sql in the Supabase SQL editor first.' : errorMessage(listRes.error),
       })
     }
-    setRows((listRes.data as unknown as Row[]) ?? [])
+    const loaded = (listRes.data as unknown as Row[]) ?? []
+    setRows(loaded)
     setCounts(Object.fromEntries(VIEWS.map((v, i) => [v.id, countRes[i].count ?? 0])))
+    const next = await loadEndingBalances(loaded.map((r) => r.item_id), year)
+    if (no === loadNo.current) setBalances(next)
   }, [year, view, from, to])
 
   useEffect(() => {
     setSelected(new Set())
     load()
   }, [load])
-  useRealtime(['withdrawals'], load)
+  // Balances also move when stock is received, split or adjusted elsewhere.
+  useRealtime(['withdrawals', 'inventory_transactions'], load)
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -239,6 +247,9 @@ export function VerifyWithdrawalsPage() {
               <th>Item</th>
               <th>Size</th>
               <th className="text-right">Qty</th>
+              <th className="text-right whitespace-nowrap" title="The item's stock balance right after this withdrawal">
+                Ending Bal.
+              </th>
               <th>Source</th>
               <th>Check</th>
               <th />
@@ -261,6 +272,7 @@ export function VerifyWithdrawalsPage() {
                 </td>
                 <td className="whitespace-nowrap">{size(r)}</td>
                 <td className="text-right font-semibold">{formatQty(r.quantity)}</td>
+                <td className={`text-right ${balances[r.id] < 0 ? 'text-red-600' : ''}`}>{balances[r.id] != null ? formatQty(balances[r.id]) : ''}</td>
                 <td>
                   <WithdrawalSource remarks={r.remarks} showNote={false} />
                 </td>
@@ -294,7 +306,7 @@ export function VerifyWithdrawalsPage() {
             ))}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={canSelect ? 10 : 9} className="text-center text-slate-400 py-6">
+                <td colSpan={canSelect ? 11 : 10} className="text-center text-slate-400 py-6">
                   {loading
                     ? 'Loading…'
                     : rows.length > 0
