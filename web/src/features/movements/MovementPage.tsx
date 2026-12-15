@@ -160,6 +160,12 @@ async function loadEndingBalances(rows: RecentRow[], year: StockYear | null): Pr
   return after
 }
 
+/** Text as a PostgREST "contains" value for use inside .or(): wildcards and quotes typed by the user are taken literally. */
+function containsValue(text: string) {
+  const like = text.replace(/[\\%_]/g, '\\$&')
+  return `"%${like.replace(/[\\"]/g, '\\$&')}%"`
+}
+
 interface ItemOption {
   id: string
   item_code: string
@@ -196,6 +202,16 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
   const [recentQuery, setRecentQuery] = useKeptState(`${k}.recentQuery`, '')
   // An item picked from the suggestions: the list shows only that exact item, loaded from the database.
   const [recentItem, setRecentItem] = useKeptState<ItemOption | null>(`${k}.recentItem`, null)
+  // Withdraw: typed text that could be a Withdrawal No. (it has a number in it) is also looked up in
+  // the database, since the list itself only holds the latest entries. Follows the typing by a moment.
+  const typedSearch = config.table === 'withdrawals' && !recentItem && recentQuery.trim().length >= 3 && /\d/.test(recentQuery) ? recentQuery.trim() : ''
+  const [noSearch, setNoSearch] = useState(typedSearch)
+  useEffect(() => {
+    const t = setTimeout(() => setNoSearch(typedSearch), 300)
+    return () => clearTimeout(t)
+  }, [typedSearch])
+  const [noMatches, setNoMatches] = useState<{ search: string; ids: Set<string>; failed: boolean }>({ search: '', ids: new Set(), failed: false })
+  const recentLoadNo = useRef(0)
   const [itemOptions, setItemOptions] = useState<ItemOption[]>([])
   const [suggestOpen, setSuggestOpen] = useState(false)
   const [suggestActive, setSuggestActive] = useState(-1)
@@ -219,18 +235,43 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
 
   const loadRecent = useCallback(async () => {
     if (config.showCatalog || year === undefined) return
+    const no = ++recentLoadNo.current
     // Voided entries drop off this list; they stay in the item's history in Stocks.
     // Withdraw also shows whether each entry was checked against its withdrawal slip.
     const base = '*, item:items(item_code, description, width, width_unit, length, length_unit)'
-    const fetchRows = (columns: string) => {
+    const fetchRows = (columns: string, find?: { contains?: string; exactNo?: string }) => {
       const query = supabase.from(config.table).select(columns).is('voided_at', null)
-      const scoped = recentItem ? query.eq('item_id', recentItem.id) : query
-      return (year ? scoped.or(yearFilter(year)) : scoped).order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(recentItem ? 500 : 50)
+      let scoped = recentItem ? query.eq('item_id', recentItem.id) : query
+      // Remarks hold the warehouse's slip numbers ("W# 39087") of Michael's withdrawals.
+      if (find?.contains) scoped = scoped.or(`withdrawal_no.ilike.${containsValue(find.contains)},remarks.ilike.${containsValue(find.contains)}`)
+      if (find?.exactNo) scoped = scoped.ilike('withdrawal_no', find.exactNo)
+      return (year ? scoped.or(yearFilter(year)) : scoped)
+        .order('entry_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(recentItem ? 500 : find ? 200 : 50)
     }
-    let res = await fetchRows(showsBalance ? `${base}, ${CHECK_SELECT}` : base)
+    let columns = showsBalance ? `${base}, ${CHECK_SELECT}` : base
+    let res = await fetchRows(columns)
     // Before migration 0034 is run the check columns don't exist yet: show the list without them.
-    if (res.error && showsBalance) res = await fetchRows(base)
+    if (res.error && showsBalance) res = await fetchRows((columns = base))
     let rows = (res.data as unknown as RecentRow[]) ?? []
+    let found: RecentRow[] = []
+    let failed = false
+    if (noSearch) {
+      const search = async (find: { contains?: string; exactNo?: string }) => {
+        const { data, error } = await fetchRows(columns, find)
+        if (error) failed = true
+        return (data as unknown as RecentRow[]) ?? []
+      }
+      found = await search({ contains: noSearch })
+      // Michael's withdrawals carry the order number without its line letter: CO-26-6289-A → CO-26-6289.
+      const order = noSearch.match(/^([A-Z0-9-]*\d)-[A-Z]{1,2}$/i)?.[1]
+      if (found.length === 0 && order && !failed) found = await search({ exactNo: order })
+      const have = new Set(rows.map((r) => r.id))
+      rows = [...rows, ...found.filter((r) => !have.has(r.id))].sort(
+        (a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || String(b.created_at).localeCompare(String(a.created_at)),
+      )
+    }
     // Received also lists the rolls made by splits (Stocks counts them as Received), so it's
     // clear where they came from. They're voided from Split & Withdraw, not here.
     if (config.table === 'receipts' && !recentItem) {
@@ -238,9 +279,14 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
         .sort((a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || String(b.created_at).localeCompare(String(a.created_at)))
         .slice(0, 50)
     }
+    if (no !== recentLoadNo.current) return // the filter changed while this was loading
     setRecent(rows)
-    if (showsBalance) setBalances(await loadEndingBalances(rows, year))
-  }, [config.table, config.showCatalog, year, showsBalance, recentItem])
+    setNoMatches({ search: noSearch, ids: new Set(found.map((r) => r.id)), failed })
+    if (showsBalance) {
+      const next = await loadEndingBalances(rows, year)
+      if (no === recentLoadNo.current) setBalances(next)
+    }
+  }, [config.table, config.showCatalog, year, showsBalance, recentItem, noSearch])
 
   useEffect(() => {
     loadRecent()
@@ -304,9 +350,10 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
-        return haystack.includes(q)
+        return haystack.includes(q) || (noMatches.search === recentQuery.trim() && noMatches.ids.has(r.id))
       })
     : recent
+  const searching = typedSearch !== '' && noMatches.search !== typedSearch
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -607,7 +654,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
             <div className="relative w-96 max-w-full">
               <input
                 className={`input w-full ${recentItem ? 'font-semibold border-blue-500' : ''}`}
-                placeholder="Filter by item, code, customer…"
+                placeholder={config.table === 'withdrawals' ? 'Filter by item, Withdrawal No., customer…' : 'Filter by item, code, customer…'}
                 value={recentQuery}
                 onChange={(e) => {
                   setRecentItem(null) // typing again goes back to a text filter
@@ -724,7 +771,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                 {visibleRecent.length === 0 && (
                   <tr>
                     <td colSpan={8 + config.fields.length + (showsBalance ? 2 : 0)} className="text-center text-slate-400 py-6">
-                      {recent.length === 0 ? 'No entries yet.' : 'No entries match that filter.'}
+                      {searching ? 'Searching…' : typedSearch && noMatches.failed ? 'The search didn’t reach the database. Check the connection and type it again.' : recent.length === 0 ? 'No entries yet.' : 'No entries match that filter.'}
                     </td>
                   </tr>
                 )}
