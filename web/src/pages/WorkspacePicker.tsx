@@ -52,6 +52,22 @@ const CARDS = [
       </svg>
     ),
   },
+  {
+    // A separate app (GitHub Pages + Apps Script, its own repo): opens in a new browser tab.
+    href: 'https://wingreat-01.github.io/ticket-system/',
+    title: 'IT Tickets',
+    text: 'Report an IT problem and follow up on tickets.',
+    sections: [],
+    accent: 'bg-amber-600 text-white',
+    ring: 'hover:border-amber-400',
+    icon: (
+      // Ticket
+      <svg viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 9V6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5V9a3 3 0 0 0 0 6v2.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5V15a3 3 0 0 0 0-6Z" />
+        <path d="M14 5v2.5M14 10.75v2.5M14 16.5V19" />
+      </svg>
+    ),
+  },
 ] as { to?: string; href?: string; title: string; text: string; sections: string[]; accent: string; ring: string; icon: ReactNode }[]
 
 /** Home screen for ADMIN accounts: pick which work to do. */
@@ -60,7 +76,7 @@ export function WorkspacePicker() {
 
   return (
     <div className="min-h-screen bg-slate-100 px-4 py-10">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-6xl">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
           <div>
             <div className="text-sm font-bold tracking-wide text-slate-500">YUNITRADE</div>
@@ -74,7 +90,7 @@ export function WorkspacePicker() {
           </div>
         </div>
 
-        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
           {CARDS.map((c) => {
             const className = `card group flex flex-col p-6 transition hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-500 ${c.ring}`
             const body = (
