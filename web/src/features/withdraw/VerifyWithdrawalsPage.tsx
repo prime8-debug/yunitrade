@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FilterInput, filterOptions, sameCode } from '../../components/FilterInput'
 import { useAuth } from '../../auth/AuthProvider'
 import { errorMessage, supabase } from '../../lib/supabase'
@@ -51,14 +51,25 @@ export function VerifyWithdrawalsPage() {
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useKeptState('verify.query', '')
   const [picked, setPicked] = useKeptState<string | null>('verify.picked', null)
+  // Withdrawal dates to show, both included; blank = no limit on that side.
+  const [from, setFrom] = useKeptState('verify.from', '')
+  const [to, setTo] = useKeptState('verify.to', '')
+  const loadNo = useRef(0)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   const load = useCallback(async () => {
     if (year === undefined) return
-    const thisYear = <T extends { or: (f: string) => T }>(q: T) => (year ? q.or(yearFilter(year)) : q)
-    const list = thisYear(
+    const no = ++loadNo.current
+    // The dates are filtered in the database, so the row limit and the counts apply to the range.
+    const inRange = <T extends { or: (f: string) => T; gte: (c: string, v: string) => T; lte: (c: string, v: string) => T }>(q: T) => {
+      let r = year ? q.or(yearFilter(year)) : q
+      if (from) r = r.gte('entry_date', from)
+      if (to) r = r.lte('entry_date', to)
+      return r
+    }
+    const list = inRange(
       supabase
         .from('withdrawals')
         .select(`id, entry_date, quantity, withdrawal_no, customer, remarks, description, width, width_unit, length, length_unit, item:items(item_code, description), ${CHECK_SELECT}`)
@@ -71,9 +82,10 @@ export function VerifyWithdrawalsPage() {
         ? list.order('entry_date').order('withdrawal_no').order('created_at')
         : list.order('checked_at', { ascending: false })
     const countOf = (status: CheckStatus) =>
-      thisYear(supabase.from('withdrawals').select('id', { count: 'exact', head: true }).is('voided_at', null).eq('check_status', status))
+      inRange(supabase.from('withdrawals').select('id', { count: 'exact', head: true }).is('voided_at', null).eq('check_status', status))
 
     const [listRes, ...countRes] = await Promise.all([ordered.limit(LIMIT), ...VIEWS.map((v) => countOf(v.id))])
+    if (no !== loadNo.current) return // the dates or view changed while this was loading
     setLoading(false)
     if (listRes.error) {
       const missing = /check_status|checked_by|checker/i.test(listRes.error.message)
@@ -84,7 +96,7 @@ export function VerifyWithdrawalsPage() {
     }
     setRows((listRes.data as unknown as Row[]) ?? [])
     setCounts(Object.fromEntries(VIEWS.map((v, i) => [v.id, countRes[i].count ?? 0])))
-  }, [year, view])
+  }, [year, view, from, to])
 
   useEffect(() => {
     setSelected(new Set())
@@ -181,15 +193,25 @@ export function VerifyWithdrawalsPage() {
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <label>
+          <span className="label">From</span>
+          <input className="input w-44" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+        </label>
+        <label>
+          <span className="label">To</span>
+          <input className="input w-44" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+        </label>
         <FilterInput placeholder="Filter by Job Order, customer, item…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
         <button
           type="button"
           className="btn-secondary"
-          disabled={!query && !picked}
+          disabled={!query && !picked && !from && !to}
           onClick={() => {
             setQuery('')
             setPicked(null)
+            setFrom('')
+            setTo('')
           }}
         >
           Clear
@@ -277,6 +299,10 @@ export function VerifyWithdrawalsPage() {
                     ? 'Loading…'
                     : rows.length > 0
                       ? 'Nothing matches that filter.'
+                      : from && to && from > to
+                        ? 'The From date is after the To date.'
+                      : from || to
+                        ? 'Nothing here for these dates.'
                       : view === 'unchecked'
                         ? 'All withdrawals are checked.'
                         : view === 'mismatch'
