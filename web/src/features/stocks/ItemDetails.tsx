@@ -6,6 +6,7 @@ const FIELDS = [
   { name: 'gsm', label: 'GSM', placeholder: 'e.g. 80' },
   { name: 'thickness', label: 'Thickness', placeholder: 'e.g. 50 micron' },
   { name: 'special_traits', label: 'Special traits', placeholder: 'e.g. removable, heat resistant', lines: 2 },
+  { name: 'supplier', label: 'Supplier', placeholder: 'Who we buy this item from' },
   { name: 'agent', label: 'Agent', placeholder: 'Whose agent orders this item' },
   { name: 'customer', label: 'Customer', placeholder: 'Who buys this item', lines: 2 },
   { name: 'remarks', label: 'Remarks', placeholder: 'Anything else', lines: 4 },
