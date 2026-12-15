@@ -4,12 +4,14 @@ import { errorMessage, supabase } from '../../lib/supabase'
 import { useRealtime } from '../../lib/useRealtime'
 import { inYear, useStockYear } from '../../lib/useStockYear'
 import { formatQty, type LedgerRow, type StockRow } from '../../lib/types'
+import { ItemDetails } from './ItemDetails'
 
-/** Ledger for one item, with a running balance: "why is stock what it is?" */
+/** Ledger for one item, with a running balance ("why is stock what it is?"), and its Details beside it. */
 export function ItemHistory({ item, onClose }: { item: StockRow; onClose: () => void }) {
   const { isAdmin } = useAuth()
   const [rows, setRows] = useState<LedgerRow[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [detailsDirty, setDetailsDirty] = useState(false)
   const year = useStockYear()
 
   const load = useCallback(async () => {
@@ -66,9 +68,14 @@ export function ItemHistory({ item, onClose }: { item: StockRow; onClose: () => 
     load()
   }
 
+  function close() {
+    if (detailsDirty && !window.confirm('The details you typed are not saved. Close anyway?')) return
+    onClose()
+  }
+
   return (
-    <div className="fixed inset-0 z-20 flex justify-end bg-black/30" onClick={onClose}>
-      <div className="h-full w-full max-w-2xl overflow-auto bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-20 flex justify-end bg-black/30" onClick={close}>
+      <div className="h-full w-full max-w-5xl overflow-auto bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h2 className="text-lg font-bold font-mono">{item.item_code}</h2>
@@ -80,12 +87,15 @@ export function ItemHistory({ item, onClose }: { item: StockRow; onClose: () => 
                 Clear history
               </button>
             )}
-            <button className="btn-secondary" onClick={onClose}>
+            <button className="btn-secondary" onClick={close}>
               Close
             </button>
           </div>
         </div>
         {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="overflow-x-auto">
+        <h3 className="mb-2 font-semibold text-slate-700">History</h3>
         <table className="table">
           <thead>
             <tr>
@@ -128,6 +138,12 @@ export function ItemHistory({ item, onClose }: { item: StockRow; onClose: () => 
             )}
           </tbody>
         </table>
+        </div>
+        {/* On a phone the details come first, above what can be a long history. */}
+        <aside className="order-first lg:order-last lg:border-l lg:border-slate-200 lg:pl-5">
+          <ItemDetails key={item.item_id} itemId={item.item_id} onDirtyChange={setDetailsDirty} />
+        </aside>
+        </div>
       </div>
     </div>
   )

@@ -150,7 +150,7 @@ export function StocksPage() {
           </tbody>
         </table>
       </div>
-      <p className="mt-2 text-xs text-slate-400">Click an item to see why its stock is what it is. Updates live.</p>
+      <p className="mt-2 text-xs text-slate-400">Click an item to see its history and details. Updates live.</p>
 
       {selected && <ItemHistory item={selected} onClose={() => setSelected(null)} />}
     </div>
