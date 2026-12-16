@@ -189,11 +189,11 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     // Voided entries drop off this list; they stay in the item's history in Stocks.
     // Withdraw also shows whether each entry was checked against its withdrawal slip.
     const base = '*, item:items(item_code, description, width, width_unit, length, length_unit)'
-    const fetchRows = (columns: string, find?: { contains?: string; exactNo?: string }) => {
+    const fetchRows = (columns: string, find?: { contains?: string; exactNo?: string }, inShipment = true) => {
       const query = supabase.from(config.table).select(columns).is('voided_at', null)
       let scoped = recentItem ? query.eq('item_id', recentItem.id) : query
       // Remarks hold the warehouse's slip numbers ("W# 39087") of Michael's withdrawals.
-      if (find?.contains) scoped = scoped.or(`withdrawal_no.ilike.${containsValue(find.contains)},remarks.ilike.${containsValue(find.contains)}`)
+      if (find?.contains) scoped = scoped.or(['withdrawal_no', 'remarks', ...(inShipment ? ['shipment'] : [])].map((c) => `${c}.ilike.${containsValue(find.contains!)}`).join(','))
       if (find?.exactNo) scoped = scoped.ilike('withdrawal_no', find.exactNo)
       return (year ? scoped.or(yearFilter(year)) : scoped)
         .order('entry_date', { ascending: false })
@@ -209,7 +209,9 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
     let failed = false
     if (noSearch) {
       const search = async (find: { contains?: string; exactNo?: string }) => {
-        const { data, error } = await fetchRows(columns, find)
+        let { data, error } = await fetchRows(columns, find)
+        // Before migration 0045 is run there's no shipment column yet.
+        if (error && /shipment/.test(error.message)) ({ data, error } = await fetchRows(columns, find, false))
         if (error) failed = true
         return (data as unknown as RecentRow[]) ?? []
       }
@@ -295,6 +297,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
           r.item?.description,
           r.description,
           ...config.fields.map((f) => r[f.name]),
+          r.shipment,
           config.table === 'withdrawals' && withdrawalSource(r.remarks).label, // so "auto split" / "manual" filter too
         ]
           .filter(Boolean)
@@ -604,7 +607,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
             <div className="relative w-96 max-w-full">
               <input
                 className={`input w-full ${recentItem ? 'font-semibold border-blue-500' : ''}`}
-                placeholder={config.table === 'withdrawals' ? 'Filter by item, Withdrawal No., customer…' : 'Filter by item, code, customer…'}
+                placeholder={config.table === 'withdrawals' ? 'Filter by item, Withdrawal No., shipment…' : 'Filter by item, code, customer…'}
                 value={recentQuery}
                 onChange={(e) => {
                   setRecentItem(null) // typing again goes back to a text filter
@@ -665,6 +668,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                   <th>L-UM</th>
                   <th className="text-right">Qty</th>
                   {showsBalance && <th className="text-right whitespace-nowrap">Ending Bal.</th>}
+                  {showsBalance && <th>Shipment</th>}
                   {config.fields.map((f) => (
                     <th key={f.name}>{f.label}</th>
                   ))}
@@ -688,6 +692,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                     {showsBalance && (
                       <td className="text-right font-semibold">{balances[r.id] != null ? formatQty(balances[r.id]) : ''}</td>
                     )}
+                    {showsBalance && <td className="font-mono whitespace-nowrap">{String(r.shipment ?? '')}</td>}
                     {config.fields.map((f) => (
                       <td key={f.name} className={r.split && f.name === 'mrr_no' ? 'font-mono text-xs text-slate-500' : ''}>
                         {r.split && f.name === 'remarks' ? (
@@ -720,7 +725,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                 ))}
                 {visibleRecent.length === 0 && (
                   <tr>
-                    <td colSpan={8 + config.fields.length + (showsBalance ? 2 : 0)} className="text-center text-slate-400 py-6">
+                    <td colSpan={8 + config.fields.length + (showsBalance ? 3 : 0)} className="text-center text-slate-400 py-6">
                       {searching ? 'Searching…' : typedSearch && noMatches.failed ? 'The search didn’t reach the database. Check the connection and type it again.' : recent.length === 0 ? 'No entries yet.' : 'No entries match that filter.'}
                     </td>
                   </tr>

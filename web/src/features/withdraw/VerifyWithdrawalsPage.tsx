@@ -16,6 +16,8 @@ interface Row extends CheckInfo {
   quantity: number
   withdrawal_no: string | null
   customer: string | null
+  /** From column E of Michael's sheet; missing before migration 0045. */
+  shipment?: string | null
   remarks: string | null
   description: string | null
   width: number | null
@@ -76,7 +78,7 @@ export function VerifyWithdrawalsPage() {
     const list = inRange(
       supabase
         .from('withdrawals')
-        .select(`id, item_id, entry_date, quantity, withdrawal_no, customer, remarks, description, width, width_unit, length, length_unit, item:items(item_code, description), ${CHECK_SELECT}`)
+        .select(`*, item:items(item_code, description), ${CHECK_SELECT}`)
         .is('voided_at', null)
         .eq('check_status', view),
     )
@@ -117,7 +119,7 @@ export function VerifyWithdrawalsPage() {
     if (picked) return rows.filter((r) => sameCode(r.item?.item_code, picked))
     if (!q) return rows
     return rows.filter((r) =>
-      [r.entry_date, r.withdrawal_no, r.customer, r.item?.item_code, r.item?.description, r.description, r.check_note, withdrawalSource(r.remarks).label]
+      [r.entry_date, r.withdrawal_no, r.customer, r.shipment, r.item?.item_code, r.item?.description, r.description, r.check_note, withdrawalSource(r.remarks).label]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
@@ -246,6 +248,7 @@ export function VerifyWithdrawalsPage() {
               <th>Customer</th>
               <th>Item</th>
               <th>Size</th>
+              <th>Shipment</th>
               <th className="text-right">Qty</th>
               <th className="text-right whitespace-nowrap" title="The item's stock balance right after this withdrawal">
                 Ending Bal.
@@ -271,6 +274,7 @@ export function VerifyWithdrawalsPage() {
                   <span className="text-slate-500">{r.description ?? r.item?.description}</span>
                 </td>
                 <td className="whitespace-nowrap">{size(r)}</td>
+                <td className="font-mono whitespace-nowrap">{r.shipment}</td>
                 <td className="text-right font-semibold">{formatQty(r.quantity)}</td>
                 <td className={`text-right ${balances[r.id] < 0 ? 'text-red-600' : ''}`}>{balances[r.id] != null ? formatQty(balances[r.id]) : ''}</td>
                 <td>
@@ -306,7 +310,7 @@ export function VerifyWithdrawalsPage() {
             ))}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={canSelect ? 11 : 10} className="text-center text-slate-400 py-6">
+                <td colSpan={canSelect ? 12 : 11} className="text-center text-slate-400 py-6">
                   {loading
                     ? 'Loading…'
                     : rows.length > 0

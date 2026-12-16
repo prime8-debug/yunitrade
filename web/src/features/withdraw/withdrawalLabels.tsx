@@ -9,7 +9,7 @@ import { MICHAEL_REMARK } from '../../../../supabase/functions/_shared/michaelWi
  */
 export function withdrawalSource(remarks: unknown): { label: 'Auto' | 'Auto split' | 'Auto (Michael)' | 'Manual'; note: string } {
   const text = String(remarks ?? '').trim()
-  if (text.startsWith(MICHAEL_REMARK)) return { label: 'Auto (Michael)', note: text.slice(MICHAEL_REMARK.length).replace(/^s*—s*/, '') }
+  if (text.startsWith(MICHAEL_REMARK)) return { label: 'Auto (Michael)', note: text.slice(MICHAEL_REMARK.length).replace(/^\s*—\s*/, '') }
   if (text.startsWith(AUTO_REMARK)) return { label: text.slice(AUTO_REMARK.length).trim() ? 'Auto split' : 'Auto', note: '' }
   return { label: 'Manual', note: text }
 }

@@ -5,6 +5,7 @@ import { formatQty, type StockRow } from '../../lib/types'
 import { useRealtime } from '../../lib/useRealtime'
 import type { RunDetail } from '../../../../supabase/functions/_shared/autoWithdrawals.ts'
 import {
+  DELETED_AFTER_MINUTES,
   MICHAEL_ENABLED_KEY,
   MICHAEL_ITEMS_URL_KEY,
   MICHAEL_REMARK,
@@ -15,6 +16,7 @@ import {
   toMichaelItemSizes,
   type MichaelItemSize,
   buildMichaelPlan,
+  findDeleted,
   loadMichaelClears,
   loadMichaelPosted,
   loadMichaelSettings,
@@ -22,8 +24,10 @@ import {
   missingItemCodes,
   toMichaelItems,
   toMichaelRows,
+  toUnfinishedRefs,
   type MichaelClear,
   type MichaelPlanRow,
+  type MichaelPosted,
   type MichaelRow,
   type MichaelSettings,
 } from '../../../../supabase/functions/_shared/michaelWithdrawals.ts'
@@ -93,7 +97,8 @@ export function MichaelWithdrawals() {
   const [items, setItems] = useState<StockRow[]>([])
   const [allItemCodes, setAllItemCodes] = useState<ItemSizeRow[]>([])
   const [sizes, setSizes] = useState<Map<string, MichaelItemSize>>(new Map())
-  const [posted, setPosted] = useState<Map<string, number>>(new Map())
+  const [unfinished, setUnfinished] = useState<Set<string>>(new Set())
+  const [posted, setPosted] = useState<MichaelPosted[]>([])
   const [cleared, setCleared] = useState<Map<string, MichaelClear>>(new Map())
   const [from, setFrom] = useKeptState('michael.from', today)
   const [hideDone, setHideDone] = useKeptState('michael.hideDone', true)
@@ -149,19 +154,21 @@ export function MichaelWithdrawals() {
     if (!settings?.itemsUrl || !settings.withdrawalsUrl) return
     setLoading(true)
     try {
-      const [nextItems, nextRows] = await Promise.all([fetchText(settings.itemsUrl), fetchText(settings.withdrawalsUrl).then(toMichaelRows)])
+      const [nextItems, sheetText] = await Promise.all([fetchText(settings.itemsUrl), fetchText(settings.withdrawalsUrl)])
+      const nextRows = toMichaelRows(sheetText)
       const [stockRes, codeRes] = await Promise.all([
         supabase.from('current_stock').select('*').eq('active', true),
         supabase.from('items').select('id, item_code, width, length'),
       ])
       if (stockRes.error || codeRes.error) throw new Error(errorMessage(stockRes.error ?? codeRes.error))
       const refs = nextRows.filter((r) => r.date >= from && r.date <= today()).map((r) => r.salesOrder || r.withdrawalNo)
-      const [nextPosted, nextCleared] = await Promise.all([loadMichaelPosted(supabase, refs), loadMichaelClears(supabase)])
+      const [nextPosted, nextCleared] = await Promise.all([loadMichaelPosted(supabase, refs, settings.start ?? from, today()), loadMichaelClears(supabase)])
       setPosted(nextPosted)
       setCleared(nextCleared)
       setItemList(toMichaelItems(nextItems))
       setSizes(toMichaelItemSizes(nextItems))
       setRows(nextRows)
+      setUnfinished(toUnfinishedRefs(sheetText))
       setItems((stockRes.data as StockRow[]) ?? [])
       setAllItemCodes((codeRes.data as ItemSizeRow[]) ?? [])
       setError(null)
@@ -178,10 +185,14 @@ export function MichaelWithdrawals() {
 
   // Nothing to plan until the item list is in: every code would look skipped.
   const everything = useMemo(
-    () => (codes.length ? buildMichaelPlan({ rows, codes, from, to: today(), items, posted, cleared, includeSkipped: true }) : []),
+    () => (codes.length ? buildMichaelPlan({ rows, codes, from, to: today(), items, posted, cleared, includeSkipped: true }).rows : []),
     [rows, codes, from, items, posted, cleared],
   )
   const plan = useMemo(() => everything.filter((p) => p.state !== 'cleared' && p.state !== 'skipped'), [everything])
+  const deleted = useMemo(
+    () => (settings?.enabled && settings.start && codes.length && rows.length ? findDeleted({ rows, codes, posted, unfinished, from: settings.start, to: today() }) : []),
+    [settings, rows, codes, posted, unfinished],
+  )
   const clearedRows = everything.filter((p) => p.state === 'cleared')
   const skippedRows = everything.filter((p) => p.state === 'skipped')
   const missing = useMemo(() => (allItemCodes.length ? missingItemCodes(codes, allItemCodes) : []), [codes, allItemCodes])
@@ -264,18 +275,18 @@ export function MichaelWithdrawals() {
   // Clear: this order, item and size is never posted, here or by the automatic job, until it's undone.
   const clearRow = (p: MichaelPlanRow) =>
     run(async () => {
-      const note = window.prompt(`Clear ${p.ref || '(no order no.)'} · ${p.itemCode} · ${formatQty(p.sheetQuantity)}? It won't be withdrawn, here or automatically. Stock doesn't change.\nNote (why):`, '')
+      const note = window.prompt(`Clear ${p.ref || '(no order no.)'} · ${p.itemCode} · ${formatQty(p.total)}${p.total !== p.sheetQuantity ? ' (all its rows of this size)' : ''}? It won't be withdrawn, here or automatically. Stock doesn't change.\nNote (why):`, '')
       if (note === null) return
       const { error } = await supabase.from('michael_clears').upsert({
         clear_key: p.clearKey,
         withdrawal_no: p.ref || null,
         item_code: p.itemCode,
-        sheet_quantity: p.sheetQuantity,
+        sheet_quantity: p.total,
         note: note.trim() || null,
         cleared_at: new Date().toISOString(),
       })
       if (error) throw new Error(/michael_clears/.test(error.message) && !/policy/.test(error.message) ? 'Run migration 0042_michael_clears.sql in the Supabase SQL editor first.' : errorMessage(error))
-      setCleared((m) => new Map(m).set(p.clearKey, { quantity: p.sheetQuantity, note: note.trim() }))
+      setCleared((m) => new Map(m).set(p.clearKey, { quantity: p.total, note: note.trim() }))
       return `Cleared ${p.ref} ${p.itemCode}.`
     })
   const undoClear = (p: MichaelPlanRow) =>
@@ -350,13 +361,18 @@ export function MichaelWithdrawals() {
         </div>
         <p className="text-sm text-slate-600">
           Every row whose item code (column O) is on ITEMCODE MICHAEL is withdrawn from that item, with the Width (G), Length (H) and
-          Quantity (J) from the sheet, under its Sales Order No. (L), or Withdrawal No. (B) when L is blank. Rows for the same order, item and
-          size are added up, so a roll added later posts on its own. Rows short of stock post once stock arrives. From the start date, the
+          Quantity (J) from the sheet, under its Sales Order No. (L), or Withdrawal No. (B) when L is blank. Each row is its
+          own withdrawal. Rows short of stock post once stock arrives. From the start date, the
           Sales Orders automation leaves Michael's codes alone.
         </p>
         <p className="text-sm text-slate-600">
           VC40YB, VG and VC40WB are tagged by roll width (G): 0.915 goes to VC40YB_36, VG36 and VC40WB; 1.07 goes to VC40YB_42, VG42 and
           VC40WB_42. SPYB goes to SPYB_36 at 0.915, SPYB at 1.07 and SPYB_48 at 1.22. Any other width needs attention.
+        </p>
+        <p className="text-sm text-slate-600">
+          When a row is deleted from the sheet, or its order number, item code or size is changed, its withdrawal is voided after about{' '}
+          {DELETED_AFTER_MINUTES} minutes and the stock comes back. Verified withdrawals aren't voided; they're listed below instead. A lowered
+          quantity needs attention.
         </p>
         {settings.enabled &&
           (stale ? (
@@ -465,6 +481,38 @@ export function MichaelWithdrawals() {
               </tbody>
             </table>
           </div>
+
+          {deleted.length > 0 && (
+            <div>
+              <h3 className="text-sm font-semibold text-slate-700 mb-2">Withdrawn, but no longer in the sheet ({deleted.length})</h3>
+              <div className="card overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Withdrawal No.</th>
+                      <th>Customer</th>
+                      <th>Item Code</th>
+                      <th className="text-right">Withdrawn</th>
+                      <th>What happens</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deleted.map(({ withdrawal: w, hold }) => (
+                      <tr key={w.id}>
+                        <td className="whitespace-nowrap">{w.entry_date}</td>
+                        <td className="font-mono font-semibold whitespace-nowrap">{w.withdrawal_no}</td>
+                        <td>{w.customer}</td>
+                        <td className="font-mono whitespace-nowrap">{w.item_code}</td>
+                        <td className="text-right">{formatQty(w.quantity)}</td>
+                        <td className="text-sm text-slate-600">{hold ? `Not voided: ${hold}` : 'The automatic job voids it if the row stays gone. If it was edited in the app, void it by hand.'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {skippedRows.length > 0 && (
             <details>

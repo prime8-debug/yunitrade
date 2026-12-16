@@ -5,6 +5,7 @@ import type { PlanItem } from './salesWithdrawals.ts'
 /**
  * Automatic withdrawals from the warehouse's own log, the "WITHDRAWAL MICHAEL" tab.
  * Only item codes on the "ITEMCODE MICHAEL" tab (column A) are handled;
+ * each row of the sheet is its own withdrawal, voided again when the row is deleted;
  * the code in column O must be an item code in Items (or one in WIDTH_RULES, where the width picks the item). Width G, Length H and Quantity J are copied as-is.
  */
 export const MICHAEL_REMARK = 'Auto from Withdrawal Michael'
@@ -18,12 +19,16 @@ export const MICHAEL_CATEGORY = 'Michael'
 
 
 const MAX_POSTS_PER_RUN = 100
-const BATCH_SIZE = 300
+const BATCH_SIZE = 100
+/** A withdrawal is voided once its sheet row has been gone this long (the job runs every 5 minutes). */
+export const DELETED_AFTER_MINUTES = 15
+/** More than this gone at once looks like a broken sheet, not deleted rows: nothing is voided. */
+export const MAX_DELETED_AT_ONCE = 10
 
 const upper = (s: string) => (s ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
 
 // Columns of WITHDRAWAL MICHAEL (A = 0).
-const COL = { date: 0, withdrawalNo: 1, destination: 2, sku: 3, width: 6, length: 7, quantity: 9, salesOrder: 11, customer: 13, itemCode: 14 }
+const COL = { date: 0, withdrawalNo: 1, destination: 2, sku: 3, shipment: 4, width: 6, length: 7, quantity: 9, salesOrder: 11, customer: 13, itemCode: 14 }
 
 export interface MichaelRow {
   /** Row number in the sheet, for messages. */
@@ -32,6 +37,8 @@ export interface MichaelRow {
   withdrawalNo: string
   destination: string
   sku: string
+  /** Column E ("Invoice No" in the sheet): the shipment the roll came in, like FH26004. */
+  shipment: string
   width: number | null
   widthUnit: string | null
   length: number | null
@@ -118,6 +125,7 @@ export function toMichaelRows(text: string): MichaelRow[] {
       withdrawalNo: cell(r, COL.withdrawalNo),
       destination: cell(r, COL.destination),
       sku,
+      shipment: cell(r, COL.shipment).replace(/^#.*/, ''), // #N/A
       width: toNumber(cell(r, COL.width)),
       widthUnit: units.width,
       length: toNumber(cell(r, COL.length)),
@@ -129,6 +137,18 @@ export function toMichaelRows(text: string): MichaelRow[] {
     })
   })
   return rows
+}
+
+/** Order and Withdrawal Nos. with a row still being typed (no readable date, item code or quantity): nothing of theirs counts as deleted. */
+export function toUnfinishedRefs(text: string): Set<string> {
+  const refs = new Set<string>()
+  for (const r of parseCsv(text)) {
+    const cell = (i: number) => (r[i] ?? '').trim()
+    const code = cell(COL.itemCode)
+    if (isoDate(cell(COL.date)) && code && !code.startsWith('#') && toNumber(cell(COL.quantity)) !== null) continue
+    for (const ref of [cell(COL.salesOrder), cell(COL.withdrawalNo)]) if (ref) refs.add(upper(ref))
+  }
+  return refs
 }
 
 /**
@@ -159,9 +179,102 @@ function resolveItemCode(r: MichaelRow, codes: Set<string>): { itemCode: string;
 
 const sizeKey = (n: number | null | undefined) => (n == null ? '' : String(Number(n)))
 
-/** Withdrawal No. + item + size → what's already withdrawn for it. */
-export function michaelPostedKey(withdrawalNo: string, itemId: string, width: number | null, length: number | null) {
-  return `${upper(withdrawalNo)}|${itemId}|${sizeKey(width)}|${sizeKey(length)}`
+/** A withdrawal (not voided) already in the app. */
+export interface MichaelPosted {
+  id: string
+  withdrawal_no: string
+  item_code: string
+  entry_date: string
+  customer: string | null
+  width: number | null
+  length: number | null
+  quantity: number
+  remarks: string | null
+  check_status: string | null
+  /** Missing before migration 0045. */
+  shipment?: string | null
+}
+
+const isAuto = (w: MichaelPosted) => (w.remarks ?? '').startsWith(MICHAEL_REMARK)
+/** "Auto from Withdrawal Michael — W# 39087, 39090" → the slip numbers. */
+const slipsOf = (w: MichaelPosted) => ((w.remarks ?? '').match(/W# (.+)$/)?.[1] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+
+const groupKey = (ref: string, itemCode: string, width: number | null, length: number | null) =>
+  `${upper(ref)}|${upper(itemCode)}|${sizeKey(width)}|${sizeKey(length)}`
+
+function groupPosted(posted: MichaelPosted[]) {
+  const map = new Map<string, MichaelPosted[]>()
+  for (const w of posted) {
+    const key = groupKey(w.withdrawal_no, w.item_code, w.width, w.length)
+    map.set(key, [...(map.get(key) ?? []), w])
+  }
+  return map
+}
+
+/** One row of the sheet. */
+export interface MichaelLine {
+  line: number
+  date: string
+  slip: string
+  shipment: string
+  quantity: number
+}
+
+/** A withdrawal that was posted as one total, and the sheet rows it's made of. */
+export interface MichaelSplit {
+  withdrawal: MichaelPosted
+  lines: MichaelLine[]
+}
+
+/** Pairs sheet rows with withdrawals of the same order, item and size: by slip, shipment and quantity, then with less to go by. */
+function matchLines(lines: MichaelLine[], withdrawals: MichaelPosted[]) {
+  const done: MichaelLine[] = []
+  const pairs: { line: MichaelLine; withdrawal: MichaelPosted }[] = []
+  let restLines = [...lines]
+  let rest = [...withdrawals].sort((a, b) => Number(isAuto(b)) - Number(isAuto(a)))
+  const pair = (same: (l: MichaelLine, w: MichaelPosted) => boolean) => {
+    for (const l of [...restLines]) {
+      const w = rest.find((x) => Number(x.quantity) === l.quantity && same(l, x))
+      if (!w) continue
+      done.push(l)
+      pairs.push({ line: l, withdrawal: w })
+      restLines = restLines.filter((x) => x !== l)
+      rest = rest.filter((x) => x !== w)
+    }
+  }
+  const sameSlip = (l: MichaelLine, w: MichaelPosted) => (l.slip ? slipsOf(w).length === 1 && slipsOf(w)[0] === l.slip : slipsOf(w).length === 0)
+  pair((l, w) => sameSlip(l, w) && l.shipment === (w.shipment ?? ''))
+  pair(sameSlip)
+  pair((l, w) => slipsOf(w).includes(l.slip))
+  pair(() => true)
+
+  // Posted as one total before rows were posted one by one.
+  const splits: MichaelSplit[] = []
+  const sum = (ls: MichaelLine[]) => round(ls.reduce((n, l) => n + l.quantity, 0))
+  for (const w of [...rest]) {
+    const own = restLines.filter((l) => slipsOf(w).includes(l.slip))
+    const parts = [restLines, own].find((ls) => ls.length > 1 && sum(ls) === Number(w.quantity))
+    if (!parts) continue
+    if (isAuto(w)) splits.push({ withdrawal: w, lines: parts })
+    done.push(...parts)
+    restLines = restLines.filter((l) => !parts.includes(l))
+    rest = rest.filter((x) => x !== w)
+  }
+
+  // Left over on both sides with the same slip (or none to go by): its quantity was changed.
+  // Otherwise the row was deleted, or it's a new one.
+  const related = (l: MichaelLine, w: MichaelPosted) => !isAuto(w) || !l.slip || slipsOf(w).length === 0 || slipsOf(w).includes(l.slip)
+  const changed = rest.filter((w) => !isAuto(w) || restLines.some((l) => related(l, w)))
+  const changedLines = restLines.filter((l) => changed.some((w) => related(l, w)))
+  return {
+    done,
+    pairs,
+    splits,
+    changed,
+    changedLines,
+    newLines: restLines.filter((l) => !changedLines.includes(l)),
+    gone: rest.filter((w) => !changed.includes(w)),
+  }
 }
 
 /** An order an ADMIN cleared: never posted. `quantity` is the sheet's total when it was cleared. */
@@ -178,6 +291,7 @@ export interface MichaelPlanRow {
   ref: string
   itemCode: string
   item: PlanItem | null
+  shipment: string
   /** Latest date among its rows. */
   date: string
   customer: string
@@ -185,12 +299,14 @@ export interface MichaelPlanRow {
   widthUnit: string | null
   length: number | null
   lengthUnit: string | null
-  /** Total in the sheet for this order, item and size. */
+  /** The sheet row's quantity (the total, when its rows are shown together). */
   sheetQuantity: number
+  /** The sheet's total for this order, item and size: what Clear covers. */
+  total: number
   /** Already withdrawn for it. */
   posted: number
-  /** The part of `posted` under this row's own item, when that can differ. */
-  expected?: number
+  /** Already withdrawn from this item for this order and size at the moment this row posts. */
+  expected: number
   /** What a post adds now: sheetQuantity − posted. */
   quantity: number
   /** Withdrawal Nos. (column B) of its rows. */
@@ -210,30 +326,42 @@ export interface MichaelPlanInput {
   from: string
   to: string
   items: PlanItem[]
-  posted: Map<string, number>
+  posted: MichaelPosted[]
   /** clearKey → what an ADMIN cleared. */
   cleared?: Map<string, MichaelClear>
   /** Also list rows whose code isn't on ITEMCODE MICHAEL, as state 'skipped'. */
   includeSkipped?: boolean
 }
 
+export interface MichaelPlan {
+  rows: MichaelPlanRow[]
+  /** Withdrawals to break up into one per sheet row. */
+  splits: MichaelSplit[]
+  /** Withdrawals whose Shipment isn't what the sheet says. */
+  shipments: { id: string; shipment: string }[]
+}
+
 const round = (n: number) => Math.round(n * 1e6) / 1e6
 
 /**
- * Michael logs each roll taken as its own row, so the rows for one order, item and size are added up
- * and compared with what's already withdrawn: only the difference posts. A roll added to the order
- * later posts on its own; a total that went down is left for a person to void and re-post.
+ * Each row of the sheet is its own withdrawal. Rows for one order, item and size are matched with
+ * what's already withdrawn for it, and only rows without a match post. When the two can't be paired up
+ * (a quantity was changed), the totals decide: more posts the difference, less is left for a person.
  */
-export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
-  const { rows, from, to, items, posted } = input
+export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlan {
+  const { rows, from, to, items } = input
+  const posted = groupPosted(input.posted)
+  const splits: MichaelSplit[] = []
+  const shipments: MichaelPlan['shipments'] = []
   const cleared = input.cleared ?? new Map<string, MichaelClear>()
   const codes = new Set(input.codes.map(upper))
   const itemByCode = new Map(items.map((i) => [upper(i.item_code), i]))
   const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
   const plan: MichaelPlanRow[] = []
   const groups = new Map<string, MichaelPlanRow>()
-  /** Group key → the item of the code as typed, when the width picked another one. */
-  const typedItems = new Map<string, PlanItem>()
+  const linesOf = new Map<string, MichaelLine[]>()
+  /** Group key → the code as typed, when the width picked another one. */
+  const typedCodes = new Map<string, string>()
   const isMichaels = (code: string) => codes.has(upper(code)) || hasWidthRule(code)
   // Rows that can't be added up: one unreadable row each.
   const pushSingle = (row: MichaelPlanRow, note: string) => {
@@ -248,13 +376,13 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
     const r = { ...row, itemCode }
     const ref = r.salesOrder || r.withdrawalNo
     const item = itemByCode.get(upper(r.itemCode)) ?? null
-    const key = `${upper(ref)}|${upper(r.itemCode)}|${sizeKey(r.width)}|${sizeKey(r.length)}`
+    const key = groupKey(ref, r.itemCode, r.width, r.length)
     const rowKey = `ROW|${r.date}|${upper(r.withdrawalNo)}|${key}|${r.quantityText}`
     const base: MichaelPlanRow = {
       key, clearKey: key,
-      ref, itemCode: r.itemCode, item, date: r.date, customer: r.customer,
+      ref, itemCode: r.itemCode, item, shipment: r.shipment, date: r.date, customer: r.customer,
       width: r.width, widthUnit: r.widthUnit, length: r.length, lengthUnit: r.lengthUnit,
-      sheetQuantity: 0, posted: 0, quantity: 0, slips: r.withdrawalNo ? [r.withdrawalNo] : [], lines: [r.line],
+      sheetQuantity: 0, total: 0, posted: 0, expected: 0, quantity: 0, slips: r.withdrawalNo ? [r.withdrawalNo] : [], lines: [r.line],
       state: 'blocked', note: problem,
     }
     const quantity = toNumber(r.quantityText)
@@ -264,14 +392,15 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
       continue
     }
     if (!ref) {
-      pushSingle({ ...base, key: `line ${r.line}`, clearKey: rowKey, sheetQuantity: quantity }, `No Sales Order No. or Withdrawal No. (row ${r.line})`)
+      pushSingle({ ...base, key: `line ${r.line}`, clearKey: rowKey, sheetQuantity: quantity, total: quantity }, `No Sales Order No. or Withdrawal No. (row ${r.line})`)
       continue
     }
+    const line = { line: r.line, date: r.date, slip: r.withdrawalNo, shipment: r.shipment, quantity }
+    linesOf.set(key, [...(linesOf.get(key) ?? []), line])
     const group = groups.get(base.key)
     if (!group) {
       groups.set(base.key, { ...base, sheetQuantity: quantity })
-      const typed = itemByCode.get(upper(row.itemCode))
-      if (typed && item && typed.item_id !== item.item_id) typedItems.set(base.key, typed)
+      if (upper(row.itemCode) !== upper(r.itemCode)) typedCodes.set(key, row.itemCode)
       continue
     }
     group.sheetQuantity = round(group.sheetQuantity + quantity)
@@ -284,10 +413,13 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   // Oldest first, so when stock runs short it's the later orders that wait.
   const ordered = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
   for (const g of ordered) {
-    const expected = g.item ? posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0 : 0
+    g.total = g.sheetQuantity
+    const own = posted.get(g.key) ?? []
     // Withdrawn under the typed code before it had a width rule: counts too, or it would post twice.
-    const typed = typedItems.get(g.key)
-    const alreadyIn = round(expected + (typed ? posted.get(michaelPostedKey(g.ref, typed.item_id, g.width, g.length)) ?? 0 : 0))
+    const typed = typedCodes.get(g.key)
+    const others = typed ? posted.get(groupKey(g.ref, typed, g.width, g.length)) ?? [] : []
+    let expected = total(own)
+    const alreadyIn = round(expected + total(others))
     const clear = cleared.get(g.clearKey)
     if (clear && alreadyIn !== g.sheetQuantity) {
       const same = clear.quantity === g.sheetQuantity
@@ -309,45 +441,118 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
       plan.push({ ...g, quantity: g.sheetQuantity, note: `Not added to the app's Items tab yet — click "Add missing items"` })
       continue
     }
-    const done = alreadyIn
-    const diff = round(g.sheetQuantity - done)
-    const row = { ...g, posted: done, expected, quantity: diff }
-    if (diff === 0) {
-      plan.push({ ...row, state: 'done', note: 'Already withdrawn' })
-      continue
+    const lines = linesOf.get(g.key) ?? []
+    const match = matchLines(lines, [...own, ...others])
+    splits.push(...match.splits)
+    for (const { line, withdrawal: w } of match.pairs) if (line.shipment && line.shipment !== w.shipment) shipments.push({ id: w.id, shipment: line.shipment })
+    const lineRow = (l: MichaelLine) => ({ ...g, key: `${g.key}|${l.line}`, shipment: l.shipment, date: l.date, slips: l.slip ? [l.slip] : [], lines: [l.line], sheetQuantity: l.quantity })
+    const post = (row: MichaelPlanRow, note: string) => {
+      const left = stockLeft.get(g.item!.item_id) ?? 0
+      if (row.quantity > left) {
+        plan.push({ ...row, state: 'blocked', note: `Not enough stock: ${left} on hand` })
+        return
+      }
+      stockLeft.set(g.item!.item_id, round(left - row.quantity))
+      plan.push({ ...row, expected, state: 'ready', note })
+      expected = round(expected + row.quantity)
     }
-    if (diff < 0) {
-      plan.push({ ...row, state: 'changed', note: `Sheet says ${g.sheetQuantity}, withdrawn ${done} — void it to re-post` })
-      continue
-    }
-    const left = stockLeft.get(g.item.item_id) ?? 0
-    if (diff > left) {
-      plan.push({ ...row, state: 'blocked', note: `Not enough stock: ${left} on hand` })
-      continue
-    }
-    stockLeft.set(g.item.item_id, round(left - diff))
-    plan.push({ ...row, state: 'ready', note: done > 0 ? `Adds ${diff} to the ${done} already withdrawn` : '' })
+    for (const l of match.done) plan.push({ ...lineRow(l), posted: l.quantity, state: 'done', note: 'Already withdrawn' })
+    // match.gone: deleted from the sheet, see findDeleted.
+    for (const l of match.newLines) post({ ...lineRow(l), quantity: l.quantity }, '')
+    if (match.changed.length === 0) continue
+    const inSheet = round(match.changedLines.reduce((n, l) => n + l.quantity, 0))
+    const withdrawn = total(match.changed)
+    const diff = round(inSheet - withdrawn)
+    const slips = [...new Set(match.changedLines.map((l) => l.slip).filter(Boolean))]
+    const row = { ...g, shipment: match.changedLines[0]?.shipment ?? '', slips, sheetQuantity: inSheet, posted: withdrawn, quantity: diff }
+    if (diff > 0) post(row, `Adds ${diff} to the ${withdrawn} already withdrawn`)
+    else if (diff === 0) plan.push({ ...row, state: 'done', note: 'Already withdrawn' })
+    else plan.push({ ...row, state: 'changed', note: `Sheet says ${inSheet}, withdrawn ${withdrawn} — void it to re-post` })
   }
-  return plan
+  return { rows: plan, splits, shipments }
 }
 
-/** Quantity already withdrawn (not voided), by michaelPostedKey, for these Withdrawal Nos. */
-export async function loadMichaelPosted(db: Db, refs: string[]): Promise<Map<string, number>> {
-  const done = new Map<string, number>()
-  const unique = [...new Set(refs.filter(Boolean))]
-  for (let i = 0; i < unique.length; i += BATCH_SIZE) {
-    const { data, error } = await db
-      .from('withdrawals')
-      .select('withdrawal_no, item_id, width, length, quantity')
-      .in('withdrawal_no', unique.slice(i, i + BATCH_SIZE))
-      .is('voided_at', null)
-    if (error) throw new Error(error.message)
-    for (const w of data ?? []) {
-      const key = michaelPostedKey(w.withdrawal_no, w.item_id, w.width, w.length)
-      done.set(key, round((done.get(key) ?? 0) + Number(w.quantity)))
+const total = (ws: MichaelPosted[]) => round(ws.reduce((n, w) => n + Number(w.quantity), 0))
+
+/** A withdrawal from the sheet whose row is gone. `hold`: why it isn't voided automatically. */
+export interface MichaelDeleted {
+  withdrawal: MichaelPosted
+  hold: string
+}
+
+/**
+ * Automatic withdrawals whose row is no longer in the sheet: deleted, or its order no., item code or size was changed.
+ * Looks at every row of the sheet, whatever its date, and whether or not its code is on ITEMCODE MICHAEL.
+ */
+export function findDeleted(input: {
+  rows: MichaelRow[]
+  codes: string[]
+  posted: MichaelPosted[]
+  unfinished: Set<string>
+  from: string
+  to: string
+}): MichaelDeleted[] {
+  const codes = new Set(input.codes.map(upper))
+  const groupOf = new Map<string, string>()
+  const linesOf = new Map<string, MichaelLine[]>()
+  const unreadable = new Set<string>()
+  for (const r of input.rows) {
+    const ref = r.salesOrder || r.withdrawalNo
+    const key = groupKey(ref, resolveItemCode(r, codes).itemCode, r.width, r.length)
+    groupOf.set(key, key)
+    const typedKey = groupKey(ref, r.itemCode, r.width, r.length)
+    if (!groupOf.has(typedKey)) groupOf.set(typedKey, key)
+    const quantity = toNumber(r.quantityText)
+    if (quantity === null || quantity <= 0) unreadable.add(key)
+    else linesOf.set(key, [...(linesOf.get(key) ?? []), { line: r.line, date: r.date, slip: r.withdrawalNo, shipment: r.shipment, quantity }])
+  }
+
+  const gone: MichaelPosted[] = []
+  const groups = new Map<string, MichaelPosted[]>()
+  for (const w of input.posted) {
+    const key = groupOf.get(groupKey(w.withdrawal_no, w.item_code, w.width, w.length))
+    if (key) groups.set(key, [...(groups.get(key) ?? []), w])
+    else gone.push(w)
+  }
+  for (const [key, ws] of groups) {
+    if (unreadable.has(key)) continue
+    gone.push(...matchLines(linesOf.get(key) ?? [], ws).gone) // a changed quantity is the plan's business
+  }
+
+  return gone
+    .filter((w) => isAuto(w) && w.entry_date >= input.from && w.entry_date <= input.to)
+    .map((withdrawal) => {
+      const typing = [withdrawal.withdrawal_no, ...slipsOf(withdrawal)].some((ref) => input.unfinished.has(upper(ref)))
+      return {
+        withdrawal,
+        hold: withdrawal.check_status === 'verified' ? 'already Verified — void it by hand if it was cancelled' : typing ? 'a row with this number is still being typed' : '',
+      }
+    })
+}
+
+/** Withdrawals (not voided) with these Withdrawal Nos., plus every automatic one from Michael's sheet dated from–to. */
+export async function loadMichaelPosted(db: Db, refs: string[], from: string, to: string): Promise<MichaelPosted[]> {
+  const columns = '*, item:items(item_code)' // *: shipment only exists after migration 0045
+  const found = new Map<string, MichaelPosted>()
+  // deno-lint-ignore no-explicit-any
+  const add = (data: any[] | null) => {
+    for (const { item, ...w } of data ?? []) found.set(w.id, { ...w, withdrawal_no: w.withdrawal_no ?? '', item_code: item?.item_code ?? '' })
+  }
+  // deno-lint-ignore no-explicit-any
+  const readAll = async (query: () => any) => {
+    for (let start = 0; ; start += 1000) {
+      const { data, error } = await query().is('voided_at', null).order('id').range(start, start + 999)
+      if (error) throw new Error(error.message)
+      add(data)
+      if ((data ?? []).length < 1000) return
     }
   }
-  return done
+  const unique = [...new Set(refs.filter(Boolean))]
+  for (let i = 0; i < unique.length; i += BATCH_SIZE) {
+    await readAll(() => db.from('withdrawals').select(columns).in('withdrawal_no', unique.slice(i, i + BATCH_SIZE)))
+  }
+  await readAll(() => db.from('withdrawals').select(columns).like('remarks', `${MICHAEL_REMARK}%`).gte('entry_date', from).lte('entry_date', to))
+  return [...found.values()]
 }
 
 /** Orders an ADMIN cleared on the Michael's Sheet page, by clearKey. Empty before migration 0042. */
@@ -374,7 +579,7 @@ export function michaelParams(p: MichaelPlanRow, remark: string) {
   return {
     p_item_id: p.item!.item_id,
     p_quantity: p.quantity,
-    p_expected: p.expected ?? p.posted,
+    p_expected: p.expected,
     p_entry_date: p.date,
     p_withdrawal_no: p.ref,
     p_customer: p.customer || null,
@@ -469,7 +674,92 @@ function runDetail(kind: RunDetail['kind'], p: MichaelPlanRow, note: string): Ru
   return { kind, date: p.date, job_order: p.ref, customer: p.customer, item: p.itemCode, quantity: p.quantity, unit: '', note }
 }
 
-/** One run of the job for Michael's sheet: adds new item codes to Items, then posts every ready row. */
+const goneLabel = (w: MichaelPosted) => `${w.withdrawal_no} ${w.item_code} ${w.quantity}`
+
+function goneDetail({ withdrawal: w }: MichaelDeleted, note: string): RunDetail {
+  return { kind: 'review', date: w.entry_date, job_order: w.withdrawal_no, customer: w.customer ?? '', item: w.item_code, quantity: Number(w.quantity), unit: '', note }
+}
+
+/** Voids withdrawals whose sheet row has been gone for DELETED_AFTER_MINUTES. Until then, and when held, they're listed for review. */
+async function voidDeleted(db: Db, deleted: MichaelDeleted[]): Promise<{ voided: string[]; details: RunDetail[]; problem: string }> {
+  const out = { voided: [] as string[], details: [] as RunDetail[], problem: '' }
+  const { data: marked, error } = await db.from('withdrawals').select('id, sheet_missing_since').not('sheet_missing_since', 'is', null).is('voided_at', null)
+  if (error) return { ...out, problem: /sheet_missing_since/.test(error.message) ? 'Run migration 0044 to void withdrawals deleted from the sheet' : error.message }
+
+  const since = new Map<string, string>()
+  for (const m of marked ?? []) since.set(m.id, m.sheet_missing_since)
+  const mark = async (ids: string[], value: string | null) => {
+    if (ids.length === 0) return
+    const { error } = await db.from('withdrawals').update({ sheet_missing_since: value }).in('id', ids)
+    if (error) throw new Error(error.message)
+  }
+  const toVoid = deleted.filter((d) => !d.hold)
+  if (toVoid.length > MAX_DELETED_AT_ONCE) {
+    // The wait starts again once the sheet is back to normal.
+    await mark([...since.keys()], null)
+    return {
+      ...out,
+      details: deleted.map((d) => goneDetail(d, 'No longer in the sheet — too many at once to void automatically')),
+      problem: `${toVoid.length} withdrawals are no longer in the sheet, so none were voided. Check the sheet, then void them by hand if they were cancelled.`,
+    }
+  }
+  const ids = new Set(deleted.map((d) => d.withdrawal.id))
+  await mark([...since.keys()].filter((id) => !ids.has(id)), null)
+  if (deleted.length === 0) return out
+
+  // An ADMIN's correction in the app isn't undone by the sheet.
+  const { data: edits, error: editsError } = await db.from('audit_logs').select('entity_id, new_data').eq('action', 'UPDATE').in('entity_id', [...ids])
+  if (editsError) throw new Error(editsError.message)
+  const edited = new Set(((edits ?? []) as { entity_id: string; new_data: { reason?: string } | null }[]).filter((e) => e.new_data?.reason).map((e) => e.entity_id))
+
+  const now = Date.now()
+  // Held ones don't use up the wait.
+  await mark(deleted.filter((d) => d.hold && since.has(d.withdrawal.id)).map((d) => d.withdrawal.id), null)
+  await mark(toVoid.filter((d) => !since.has(d.withdrawal.id)).map((d) => d.withdrawal.id), new Date(now).toISOString())
+
+  for (const d of deleted) {
+    const w = d.withdrawal
+    const hold = d.hold || (edited.has(w.id) ? 'it was edited in the app — void it by hand if it was cancelled' : '')
+    const first = since.get(w.id)
+    if (hold) {
+      out.details.push(goneDetail(d, `No longer in the sheet, but ${hold}`))
+    } else if (!first || now - new Date(first).getTime() < (DELETED_AFTER_MINUTES - 1) * 60_000) {
+      out.details.push(goneDetail(d, `No longer in the sheet — voided if it's still gone after ${DELETED_AFTER_MINUTES} minutes`))
+    } else {
+      const { error } = await db.rpc('void_michael_withdrawal', { p_id: w.id, p_reason: 'Deleted from WITHDRAWAL MICHAEL' })
+      if (error) out.details.push(goneDetail(d, `No longer in the sheet, but couldn't be voided: ${error.message}`))
+      else out.voided.push(goneLabel(w))
+    }
+  }
+  return out
+}
+
+/** Breaks withdrawals posted as one total into one per sheet row. Stock doesn't change. */
+export async function splitMichaelWithdrawals(db: Db, splits: MichaelSplit[]): Promise<{ split: number; problem: string }> {
+  let split = 0
+  for (const { withdrawal: w, lines } of splits) {
+    const p_parts = lines.map((l) => ({ quantity: l.quantity, entry_date: l.date, remarks: l.slip ? `${MICHAEL_REMARK} — W# ${l.slip}` : MICHAEL_REMARK }))
+    const { error } = await db.rpc('split_michael_withdrawal', { p_id: w.id, p_parts })
+    if (error) return { split, problem: /split_michael_withdrawal/.test(error.message) ? 'Run migration 0044 to show one withdrawal per sheet row' : `${w.withdrawal_no}: ${error.message}` }
+    split++
+  }
+  return { split, problem: '' }
+}
+
+/** Copies the Shipment (column E) onto withdrawals already posted. */
+async function saveShipments(db: Db, shipments: MichaelPlan['shipments']): Promise<string> {
+  const ids = new Map<string, string[]>()
+  for (const s of shipments) ids.set(s.shipment, [...(ids.get(s.shipment) ?? []), s.id])
+  for (const [shipment, all] of ids) {
+    for (let i = 0; i < all.length; i += BATCH_SIZE) {
+      const { error } = await db.from('withdrawals').update({ shipment }).in('id', all.slice(i, i + BATCH_SIZE))
+      if (error) return /shipment/.test(error.message) ? 'Run migration 0045 to fill in the Shipment column' : error.message
+    }
+  }
+  return ''
+}
+
+/** One run of the job for Michael's sheet: adds new item codes to Items, posts every ready row, then voids what was deleted from it. */
 export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => Promise<string>, today: string): Promise<RunResult> {
   const result: RunResult = { status: 'ok', posted: 0, held: 0, failed: 0, message: null }
   const s = await loadMichaelSettings(db)
@@ -477,7 +767,8 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   if (today < s.start) return { ...result, status: 'waiting', message: `Starts ${s.start}` }
   if (!s.itemsUrl || !s.withdrawalsUrl) throw new Error("The ITEMCODE MICHAEL or WITHDRAWAL MICHAEL sheet link is missing")
 
-  const [itemsText, rows] = await Promise.all([fetchText(s.itemsUrl), fetchText(s.withdrawalsUrl).then(toMichaelRows)])
+  const [itemsText, sheetText] = await Promise.all([fetchText(s.itemsUrl), fetchText(s.withdrawalsUrl)])
+  const rows = toMichaelRows(sheetText)
   const codes = toMichaelItems(itemsText)
 
   const { data: allItems, error: itemsError } = await db.from('items').select('item_code')
@@ -487,9 +778,9 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   const { data: stock, error: stockError } = await db.from('current_stock').select('*').eq('active', true)
   if (stockError) throw new Error(stockError.message)
   const refs = rows.filter((r) => r.date >= s.start! && r.date <= today).map((r) => r.salesOrder || r.withdrawalNo)
-  const posted = await loadMichaelPosted(db, refs)
+  const posted = await loadMichaelPosted(db, refs, s.start, today)
   const cleared = await loadMichaelClears(db)
-  const plan = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted, cleared })
+  const { rows: plan, splits, shipments } = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted, cleared })
 
   const ready = plan.filter((p) => p.state === 'ready')
   const held = plan.filter((p) => p.state === 'blocked' || p.state === 'changed')
@@ -501,15 +792,34 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
 
   const failures: string[] = []
   for (const p of ready) {
-    const { error } = await db.rpc('post_michael_withdrawal', michaelParams(p, MICHAEL_REMARK))
-    if (!error) result.posted++
+    const { data: id, error } = await db.rpc('post_michael_withdrawal', michaelParams(p, MICHAEL_REMARK))
+    if (!error) {
+      result.posted++
+      if (p.shipment) shipments.push({ id, shipment: p.shipment })
+    }
     else if (!error.message.startsWith('Already withdrawn')) {
       result.failed++
       failures.push(`${p.ref}: ${error.message}`)
       result.details.push(runDetail('failed', p, error.message))
     }
   }
-  const notes = [added ? `Added ${added} item${added === 1 ? '' : 's'} from ITEMCODE MICHAEL` : '', ...failures.slice(0, 5)].filter(Boolean)
+  const shipmentProblem = await saveShipments(db, shipments)
+  const split = await splitMichaelWithdrawals(db, splits)
+  const deleted = findDeleted({ rows, codes, posted, unfinished: toUnfinishedRefs(sheetText), from: s.start, to: today })
+  if (deleted.length > 0 && refs.length === 0) throw new Error(`WITHDRAWAL MICHAEL has no rows from ${s.start} on. Check the sheet.`)
+  const gone = await voidDeleted(db, deleted)
+  result.held += gone.details.length
+  result.details.push(...gone.details)
+
+  const notes = [
+    gone.voided.length ? `Voided ${gone.voided.length} deleted from the sheet: ${gone.voided.join(', ')}` : '',
+    split.split ? `Split ${split.split} into one per sheet row` : '',
+    gone.problem,
+    split.problem,
+    shipmentProblem,
+    added ? `Added ${added} item${added === 1 ? '' : 's'} from ITEMCODE MICHAEL` : '',
+    ...failures.slice(0, 5),
+  ].filter(Boolean)
   if (notes.length) result.message = notes.join(' · ')
   return result
 }
