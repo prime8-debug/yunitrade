@@ -12,16 +12,17 @@ import {
   MICHAEL_WITHDRAWALS_URL_KEY,
   addMissingItems,
   fillMissingSizes,
-  hasWidthRule,
   toMichaelItemSizes,
   type MichaelItemSize,
   buildMichaelPlan,
+  loadMichaelClears,
   loadMichaelPosted,
   loadMichaelSettings,
   michaelParams,
   missingItemCodes,
   toMichaelItems,
   toMichaelRows,
+  type MichaelClear,
   type MichaelPlanRow,
   type MichaelRow,
   type MichaelSettings,
@@ -36,6 +37,8 @@ const STATE_STYLE: Record<MichaelPlanRow['state'], string> = {
   blocked: 'text-red-600',
   done: 'text-slate-400',
   changed: 'text-red-600',
+  cleared: 'text-slate-400',
+  skipped: 'text-slate-500',
 }
 
 interface Run {
@@ -91,6 +94,7 @@ export function MichaelWithdrawals() {
   const [allItemCodes, setAllItemCodes] = useState<ItemSizeRow[]>([])
   const [sizes, setSizes] = useState<Map<string, MichaelItemSize>>(new Map())
   const [posted, setPosted] = useState<Map<string, number>>(new Map())
+  const [cleared, setCleared] = useState<Map<string, MichaelClear>>(new Map())
   const [from, setFrom] = useKeptState('michael.from', today)
   const [hideDone, setHideDone] = useKeptState('michael.hideDone', true)
   const [runs, setRuns] = useState<Run[]>([])
@@ -152,7 +156,9 @@ export function MichaelWithdrawals() {
       ])
       if (stockRes.error || codeRes.error) throw new Error(errorMessage(stockRes.error ?? codeRes.error))
       const refs = nextRows.filter((r) => r.date >= from && r.date <= today()).map((r) => r.salesOrder || r.withdrawalNo)
-      setPosted(await loadMichaelPosted(supabase, refs))
+      const [nextPosted, nextCleared] = await Promise.all([loadMichaelPosted(supabase, refs), loadMichaelClears(supabase)])
+      setPosted(nextPosted)
+      setCleared(nextCleared)
       setItemList(toMichaelItems(nextItems))
       setSizes(toMichaelItemSizes(nextItems))
       setRows(nextRows)
@@ -170,7 +176,14 @@ export function MichaelWithdrawals() {
   }, [loadSheets])
   useRealtime(['withdrawals'], loadActivity)
 
-  const plan = useMemo(() => buildMichaelPlan({ rows, codes, from, to: today(), items, posted }), [rows, codes, from, items, posted])
+  // Nothing to plan until the item list is in: every code would look skipped.
+  const everything = useMemo(
+    () => (codes.length ? buildMichaelPlan({ rows, codes, from, to: today(), items, posted, cleared, includeSkipped: true }) : []),
+    [rows, codes, from, items, posted, cleared],
+  )
+  const plan = useMemo(() => everything.filter((p) => p.state !== 'cleared' && p.state !== 'skipped'), [everything])
+  const clearedRows = everything.filter((p) => p.state === 'cleared')
+  const skippedRows = everything.filter((p) => p.state === 'skipped')
   const missing = useMemo(() => (allItemCodes.length ? missingItemCodes(codes, allItemCodes) : []), [codes, allItemCodes])
   const unsized = useMemo(() => {
     const mine = new Set(codes.map((c) => c.trim().toUpperCase()))
@@ -182,15 +195,6 @@ export function MichaelWithdrawals() {
   const toPost = plan.filter((p) => p.state === 'ready')
   const count = (state: MichaelPlanRow['state']) => plan.filter((p) => p.state === state).length
   const shown = hideDone ? plan.filter((p) => p.state !== 'done') : plan
-  const unknownCodes = useMemo(() => {
-    const known = new Set(itemList.map((c) => c.trim().toUpperCase()))
-    const found = new Map<string, number>()
-    for (const r of rows) {
-      if (r.date < from || known.has(r.itemCode.trim().toUpperCase()) || hasWidthRule(r.itemCode)) continue
-      found.set(r.itemCode, (found.get(r.itemCode) ?? 0) + 1)
-    }
-    return [...found]
-  }, [rows, itemList, settings, from])
 
   async function upsert(values: Record<string, string>) {
     const updated_at = new Date().toISOString()
@@ -255,6 +259,36 @@ export function MichaelWithdrawals() {
       await loadSheets()
       if (failures.length) throw new Error(`Posted ${ok}. ${failures.length} failed — ${failures.slice(0, 3).join(' · ')}`)
       return `Posted ${ok}.`
+    })
+
+  // Clear: this order, item and size is never posted, here or by the automatic job, until it's undone.
+  const clearRow = (p: MichaelPlanRow) =>
+    run(async () => {
+      const note = window.prompt(`Clear ${p.ref || '(no order no.)'} · ${p.itemCode} · ${formatQty(p.sheetQuantity)}? It won't be withdrawn, here or automatically. Stock doesn't change.\nNote (why):`, '')
+      if (note === null) return
+      const { error } = await supabase.from('michael_clears').upsert({
+        clear_key: p.clearKey,
+        withdrawal_no: p.ref || null,
+        item_code: p.itemCode,
+        sheet_quantity: p.sheetQuantity,
+        note: note.trim() || null,
+        cleared_at: new Date().toISOString(),
+      })
+      if (error) throw new Error(/michael_clears/.test(error.message) && !/policy/.test(error.message) ? 'Run migration 0042_michael_clears.sql in the Supabase SQL editor first.' : errorMessage(error))
+      setCleared((m) => new Map(m).set(p.clearKey, { quantity: p.sheetQuantity, note: note.trim() }))
+      return `Cleared ${p.ref} ${p.itemCode}.`
+    })
+  const undoClear = (p: MichaelPlanRow) =>
+    run(async () => {
+      if (!window.confirm(`Undo clear of ${p.ref || '(no order no.)'} · ${p.itemCode}? It goes back to the list and can be withdrawn again, automatically if stock allows.`)) return
+      const { error } = await supabase.from('michael_clears').delete().eq('clear_key', p.clearKey)
+      if (error) throw new Error(errorMessage(error))
+      setCleared((m) => {
+        const next = new Map(m)
+        next.delete(p.clearKey)
+        return next
+      })
+      return `${p.ref} ${p.itemCode} is back in the list.`
     })
 
   if (!settings) return <p className="text-slate-500">{error ?? 'Loading…'}</p>
@@ -376,12 +410,6 @@ export function MichaelWithdrawals() {
               </button>
             </div>
           )}
-          {unknownCodes.length > 0 && (
-            <p className="text-xs text-slate-500">
-              Skipped — item codes in WITHDRAWAL MICHAEL that aren't on ITEMCODE MICHAEL:{' '}
-              {unknownCodes.map(([c, n]) => `${c || '(blank)'} (${n})`).join(', ')}
-            </p>
-          )}
 
           <div className="card overflow-x-auto">
             <table className="table">
@@ -412,7 +440,19 @@ export function MichaelWithdrawals() {
                     <td className="text-right">{formatQty(p.sheetQuantity)}</td>
                     <td className="text-right text-slate-500">{p.posted ? formatQty(p.posted) : ''}</td>
                     <td className="text-right font-semibold">{p.state === 'ready' || p.state === 'blocked' ? formatQty(p.quantity) : ''}</td>
-                    <td className={`text-sm ${STATE_STYLE[p.state]}`}>{p.note || (p.state === 'ready' ? 'Ready' : '')}</td>
+                    <td className={`text-sm ${STATE_STYLE[p.state]}`}>
+                      {p.note || (p.state === 'ready' ? 'Ready' : '')}
+                      {p.state !== 'done' && (
+                        <button type="button" className="ml-2 text-xs text-slate-500 underline hover:text-slate-800" disabled={busy} onClick={() => clearRow(p)} title="Never post this withdrawal">
+                          Clear
+                        </button>
+                      )}
+                      {p.state === 'changed' && cleared.has(p.clearKey) && (
+                        <button type="button" className="ml-2 text-xs text-blue-600 underline" disabled={busy} onClick={() => undoClear(p)}>
+                          Undo
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
                 {shown.length === 0 && (
@@ -425,6 +465,90 @@ export function MichaelWithdrawals() {
               </tbody>
             </table>
           </div>
+
+          {skippedRows.length > 0 && (
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold text-slate-700">Skipped — item codes not on ITEMCODE MICHAEL ({skippedRows.length})</summary>
+              <p className="text-xs text-slate-500 mt-1 mb-2">These aren't withdrawn. Add the code to ITEMCODE MICHAEL to have them withdrawn, or clear the ones you don't need.</p>
+              <div className="card overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Sales Order / W#</th>
+                      <th>Customer</th>
+                      <th>Item Code</th>
+                      <th>Size</th>
+                      <th className="text-right">Sheet</th>
+                      <th>Reason</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {skippedRows.map((p) => (
+                      <tr key={p.key}>
+                        <td className="whitespace-nowrap">{p.date}</td>
+                        <td className="font-mono font-semibold whitespace-nowrap">{p.ref}</td>
+                        <td>{p.customer}</td>
+                        <td className="font-mono whitespace-nowrap">{p.itemCode}</td>
+                        <td className="whitespace-nowrap">{size(p.width, p.widthUnit, p.length, p.lengthUnit)}</td>
+                        <td className="text-right">{formatQty(p.sheetQuantity)}</td>
+                        <td className="text-sm text-slate-600">{p.note}</td>
+                        <td>
+                          <button type="button" className="text-xs text-blue-600 underline" disabled={busy} onClick={() => clearRow(p)}>
+                            Clear
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+
+          {clearedRows.length > 0 && (
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold text-slate-700">Cleared ({clearedRows.length})</summary>
+              <p className="text-xs text-slate-500 mt-1 mb-2">
+                Never withdrawn, here or automatically. Undo puts one back in the list. If the quantity in the sheet changes, it comes back for review.
+              </p>
+              <div className="card overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Sales Order / W#</th>
+                      <th>Customer</th>
+                      <th>Item Code</th>
+                      <th>Size</th>
+                      <th className="text-right">Sheet</th>
+                      <th>Note</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clearedRows.map((p) => (
+                      <tr key={p.key}>
+                        <td className="whitespace-nowrap">{p.date}</td>
+                        <td className="font-mono font-semibold whitespace-nowrap">{p.ref}</td>
+                        <td>{p.customer}</td>
+                        <td className="font-mono whitespace-nowrap">{p.itemCode}</td>
+                        <td className="whitespace-nowrap">{size(p.width, p.widthUnit, p.length, p.lengthUnit)}</td>
+                        <td className="text-right">{formatQty(p.sheetQuantity)}</td>
+                        <td className="text-sm text-slate-600">{p.note}</td>
+                        <td>
+                          <button type="button" className="text-xs text-blue-600 underline" disabled={busy} onClick={() => undoClear(p)}>
+                            Undo
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
         </section>
       )}
 

@@ -163,8 +163,16 @@ export function michaelPostedKey(withdrawalNo: string, itemId: string, width: nu
   return `${upper(withdrawalNo)}|${itemId}|${sizeKey(width)}|${sizeKey(length)}`
 }
 
+/** An order an ADMIN cleared: never posted. `quantity` is the sheet's total when it was cleared. */
+export interface MichaelClear {
+  quantity: number
+  note: string
+}
+
 export interface MichaelPlanRow {
   key: string
+  /** Identifies the order, item and size (or one unreadable row) in michael_clears; doesn't use line numbers, which shift. */
+  clearKey: string
   /** The Sales Order No. (column L), or the Withdrawal No. (column B) when L is blank. Saved as the withdrawal's Withdrawal No. */
   ref: string
   itemCode: string
@@ -185,8 +193,11 @@ export interface MichaelPlanRow {
   /** Withdrawal Nos. (column B) of its rows. */
   slips: string[]
   lines: number[]
-  /** ready = can post; blocked = can't post yet; done = already withdrawn; changed = sheet is now less than what was withdrawn */
-  state: 'ready' | 'blocked' | 'done' | 'changed'
+  /**
+   * ready = can post; blocked = can't post yet; done = already withdrawn; changed = the sheet no longer agrees with what
+   * was withdrawn or cleared; cleared = an ADMIN cleared it; skipped = its code isn't on ITEMCODE MICHAEL (only with includeSkipped)
+   */
+  state: 'ready' | 'blocked' | 'done' | 'changed' | 'cleared' | 'skipped'
   note: string
 }
 
@@ -197,6 +208,10 @@ export interface MichaelPlanInput {
   to: string
   items: PlanItem[]
   posted: Map<string, number>
+  /** clearKey → what an ADMIN cleared. */
+  cleared?: Map<string, MichaelClear>
+  /** Also list rows whose code isn't on ITEMCODE MICHAEL, as state 'skipped'. */
+  includeSkipped?: boolean
 }
 
 const round = (n: number) => Math.round(n * 1e6) / 1e6
@@ -208,37 +223,43 @@ const round = (n: number) => Math.round(n * 1e6) / 1e6
  */
 export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   const { rows, from, to, items, posted } = input
+  const cleared = input.cleared ?? new Map<string, MichaelClear>()
   const codes = new Set(input.codes.map(upper))
   const itemByCode = new Map(items.map((i) => [upper(i.item_code), i]))
   const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
   const plan: MichaelPlanRow[] = []
   const groups = new Map<string, MichaelPlanRow>()
+  const isMichaels = (code: string) => codes.has(upper(code)) || hasWidthRule(code)
+  // Rows that can't be added up: one unreadable row each.
+  const pushSingle = (row: MichaelPlanRow, note: string) => {
+    const clear = cleared.get(row.clearKey)
+    if (clear) plan.push({ ...row, state: 'cleared', note: clear.note })
+    else plan.push({ ...row, state: row.note || isMichaels(row.itemCode) ? 'blocked' : 'skipped', note })
+  }
 
-  const inRange = rows.filter((r) => r.date >= from && r.date <= to && (codes.has(upper(r.itemCode)) || hasWidthRule(r.itemCode)))
+  const inRange = rows.filter((r) => r.date >= from && r.date <= to && (input.includeSkipped || isMichaels(r.itemCode)))
   for (const row of inRange) {
     const { itemCode, problem } = resolveItemCode(row, codes)
     const r = { ...row, itemCode }
     const ref = r.salesOrder || r.withdrawalNo
     const item = itemByCode.get(upper(r.itemCode)) ?? null
+    const key = `${upper(ref)}|${upper(r.itemCode)}|${sizeKey(r.width)}|${sizeKey(r.length)}`
+    const rowKey = `ROW|${r.date}|${upper(r.withdrawalNo)}|${key}|${r.quantityText}`
     const base: MichaelPlanRow = {
-      key: `${upper(ref)}|${upper(r.itemCode)}|${sizeKey(r.width)}|${sizeKey(r.length)}`,
+      key, clearKey: key,
       ref, itemCode: r.itemCode, item, date: r.date, customer: r.customer,
       width: r.width, widthUnit: r.widthUnit, length: r.length, lengthUnit: r.lengthUnit,
       sheetQuantity: 0, posted: 0, quantity: 0, slips: r.withdrawalNo ? [r.withdrawalNo] : [], lines: [r.line],
-      state: 'blocked', note: '',
+      state: 'blocked', note: problem,
     }
     const quantity = toNumber(r.quantityText)
     if (!r.quantityText) continue // still being typed
     if (quantity === null || quantity <= 0) {
-      plan.push({ ...base, key: `line ${r.line}`, note: `Quantity "${r.quantityText}" (row ${r.line}) — enter by hand` })
+      pushSingle({ ...base, key: `line ${r.line}`, clearKey: rowKey }, `Quantity "${r.quantityText}" (row ${r.line}) — enter by hand`)
       continue
     }
     if (!ref) {
-      plan.push({ ...base, key: `line ${r.line}`, sheetQuantity: quantity, note: `No Sales Order No. or Withdrawal No. (row ${r.line})` })
-      continue
-    }
-    if (problem) {
-      plan.push({ ...base, key: `line ${r.line}`, sheetQuantity: quantity, quantity, note: problem })
+      pushSingle({ ...base, key: `line ${r.line}`, clearKey: rowKey, sheetQuantity: quantity }, `No Sales Order No. or Withdrawal No. (row ${r.line})`)
       continue
     }
     const group = groups.get(base.key)
@@ -256,11 +277,29 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   // Oldest first, so when stock runs short it's the later orders that wait.
   const ordered = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
   for (const g of ordered) {
+    const alreadyIn = g.item ? posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0 : 0
+    const clear = cleared.get(g.clearKey)
+    if (clear && alreadyIn !== g.sheetQuantity) {
+      const same = clear.quantity === g.sheetQuantity
+      plan.push({
+        ...g, posted: alreadyIn, state: same ? 'cleared' : 'changed',
+        note: same ? clear.note : `Cleared when the sheet said ${clear.quantity}, now ${g.sheetQuantity} — clear it again, or undo to post it`,
+      })
+      continue
+    }
+    if (!g.note && !isMichaels(g.itemCode)) {
+      plan.push({ ...g, quantity: g.sheetQuantity, state: 'skipped', note: `${g.itemCode} isn't on ITEMCODE MICHAEL` })
+      continue
+    }
+    if (g.note) {
+      plan.push({ ...g, quantity: g.sheetQuantity }) // a width with no item code
+      continue
+    }
     if (!g.item) {
       plan.push({ ...g, quantity: g.sheetQuantity, note: `Not added to the app's Items tab yet — click "Add missing items"` })
       continue
     }
-    const done = posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0
+    const done = alreadyIn
     const diff = round(g.sheetQuantity - done)
     const row = { ...g, posted: done, quantity: diff }
     if (diff === 0) {
@@ -299,6 +338,25 @@ export async function loadMichaelPosted(db: Db, refs: string[]): Promise<Map<str
     }
   }
   return done
+}
+
+/** Orders an ADMIN cleared on the Michael's Sheet page, by clearKey. Empty before migration 0042. */
+export async function loadMichaelClears(db: Db): Promise<Map<string, MichaelClear>> {
+  const clears = new Map<string, MichaelClear>()
+  for (let start = 0; ; start += 1000) {
+    const { data, error } = await db
+      .from('michael_clears')
+      .select('clear_key, sheet_quantity, note')
+      .order('clear_key')
+      .range(start, start + 999)
+    if (error) {
+      // Before migration 0042 the table doesn't exist yet: nothing is cleared.
+      if (/michael_clears/.test(error.message)) return new Map()
+      throw new Error(error.message)
+    }
+    for (const c of data ?? []) clears.set(c.clear_key, { quantity: Number(c.sheet_quantity), note: c.note ?? '' })
+    if ((data ?? []).length < 1000) return clears
+  }
 }
 
 /** Arguments of post_michael_withdrawal. p_expected makes a second post of the same rows fail with "Already withdrawn". */
@@ -420,7 +478,8 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   if (stockError) throw new Error(stockError.message)
   const refs = rows.filter((r) => r.date >= s.start! && r.date <= today).map((r) => r.salesOrder || r.withdrawalNo)
   const posted = await loadMichaelPosted(db, refs)
-  const plan = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted })
+  const cleared = await loadMichaelClears(db)
+  const plan = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted, cleared })
 
   const ready = plan.filter((p) => p.state === 'ready')
   const held = plan.filter((p) => p.state === 'blocked' || p.state === 'changed')
