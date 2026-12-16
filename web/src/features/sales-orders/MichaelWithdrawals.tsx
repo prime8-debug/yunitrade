@@ -367,7 +367,9 @@ export function MichaelWithdrawals() {
         </p>
         <p className="text-sm text-slate-600">
           VC40YB, VG and VC40WB are tagged by roll width (G): 0.915 goes to VC40YB_36, VG36 and VC40WB; 1.07 goes to VC40YB_42, VG42 and
-          VC40WB_42. SPYB goes to SPYB_36 at 0.915, SPYB at 1.07 and SPYB_48 at 1.22. Any other width needs attention.
+          VC40WB_42. SPYB goes to SPYB_36 at 0.915, SPYB at 1.07 and SPYB_48 at 1.22.
+          LAMFILM_GLOS goes by width and length: 0.61 × 400 to LAMFILM_GLOS_24, 1000 × 500 to LAMFILM_GLOS_39 and 1 × 1000 to
+          LAMFILM_GLOS_39x1000. Any other size needs attention.
         </p>
         <p className="text-sm text-slate-600">
           When a row is deleted from the sheet, or its order number, item code or size is changed, its withdrawal is voided after about{' '}

@@ -154,7 +154,7 @@ export function toUnfinishedRefs(text: string): Set<string> {
 }
 
 /**
- * Codes Michael writes without the roll size: the Width (column G, in metres) picks the item.
+ * Codes Michael writes without the roll size: the Width (column G), or "Width x Length" (G and H), picks the item.
  * The first code that's on ITEMCODE MICHAEL is used — the 0.915 m VC40WB is listed there as plain VC40WB.
  */
 const WIDTH_RULES: Record<string, Record<string, string[]>> = {
@@ -162,21 +162,28 @@ const WIDTH_RULES: Record<string, Record<string, string[]>> = {
   VC40WB: { '0.915': ['VC40WB_36', 'VC40WB'], '1.07': ['VC40WB_42'] },
   VG: { '0.915': ['VG36'], '1.07': ['VG42'] },
   SPYB: { '0.915': ['SPYB_36'], '1.07': ['SPYB'], '1.22': ['SPYB_48'] },
+  // 1000 (mm) and 1 (m) are the same width.
+  LAMFILM_GLOS: {
+    '0.61x400': ['LAMFILM_GLOS_24'],
+    '1000x500': ['LAMFILM_GLOS_39'], '1x500': ['LAMFILM_GLOS_39'],
+    '1x1000': ['LAMFILM_GLOS_39X1000'], '1000x1000': ['LAMFILM_GLOS_39X1000'],
+  },
 }
 
 export const hasWidthRule = (itemCode: string) => upper(itemCode) in WIDTH_RULES
 
-/** The item code a row is withdrawn from, or why its width doesn't lead to one. `codes`: ITEMCODE MICHAEL, upper-cased. */
-function resolveItemCode(r: MichaelRow, codes: Set<string>): { itemCode: string; problem: string } {
+/** The item code a row is withdrawn from, or why its size doesn't lead to one. `codes`: ITEMCODE MICHAEL, upper-cased; `inApp`: is it an item in the app? */
+function resolveItemCode(r: MichaelRow, codes: Set<string>, inApp: (code: string) => boolean = () => false): { itemCode: string; problem: string } {
   const rule = WIDTH_RULES[upper(r.itemCode)]
   if (!rule) return { itemCode: r.itemCode, problem: '' }
-  const options = rule[sizeKey(r.width)]
+  const options = rule[`${sizeKey(r.width)}x${sizeKey(r.length)}`] ?? rule[sizeKey(r.width)]
   if (!options) {
-    const width = r.width === null ? 'has no width' : `is ${r.width} wide`
+    const byLength = Object.keys(rule).some((k) => k.includes('x'))
+    const width = r.width === null ? 'has no width' : byLength ? `is ${r.width} x ${r.length ?? '?'}` : `is ${r.width} wide`
     return { itemCode: r.itemCode, problem: `${r.itemCode} ${width} (row ${r.line}) — only ${Object.keys(rule).join(', ')} have an item code` }
   }
-  const found = options.find((c) => codes.has(c))
-  return found ? { itemCode: found, problem: '' } : { itemCode: options[0], problem: `${options[0]} isn't on ITEMCODE MICHAEL (row ${r.line})` }
+  const found = options.find((c) => codes.has(c)) ?? options.find(inApp)
+  return found ? { itemCode: found, problem: '' } : { itemCode: options[0], problem: `${options[0]} isn't on ITEMCODE MICHAEL or in Items (row ${r.line})` }
 }
 
 const sizeKey = (n: number | null | undefined) => (n == null ? '' : String(Number(n)))
@@ -374,7 +381,7 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlan {
 
   const inRange = rows.filter((r) => r.date >= from && r.date <= to && (input.includeSkipped || isMichaels(r.itemCode)))
   for (const row of inRange) {
-    const { itemCode, problem } = resolveItemCode(row, codes)
+    const { itemCode, problem } = resolveItemCode(row, codes, (c) => itemByCode.has(c))
     const r = { ...row, itemCode }
     const ref = r.salesOrder || r.withdrawalNo
     const item = itemByCode.get(upper(r.itemCode)) ?? null
@@ -431,7 +438,7 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlan {
       })
       continue
     }
-    if (!g.note && !isMichaels(g.itemCode)) {
+    if (!g.note && !isMichaels(g.itemCode) && !typedCodes.has(g.key)) {
       plan.push({ ...g, quantity: g.sheetQuantity, state: 'skipped', note: `${g.itemCode} isn't on ITEMCODE MICHAEL` })
       continue
     }
