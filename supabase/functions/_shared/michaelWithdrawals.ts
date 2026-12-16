@@ -139,6 +139,7 @@ const WIDTH_RULES: Record<string, Record<string, string[]>> = {
   VC40YB: { '0.915': ['VC40YB_36'], '1.07': ['VC40YB_42'] },
   VC40WB: { '0.915': ['VC40WB_36', 'VC40WB'], '1.07': ['VC40WB_42'] },
   VG: { '0.915': ['VG36'], '1.07': ['VG42'] },
+  SPYB: { '0.915': ['SPYB_36'], '1.07': ['SPYB'], '1.22': ['SPYB_48'] },
 }
 
 export const hasWidthRule = (itemCode: string) => upper(itemCode) in WIDTH_RULES
@@ -150,7 +151,7 @@ function resolveItemCode(r: MichaelRow, codes: Set<string>): { itemCode: string;
   const options = rule[sizeKey(r.width)]
   if (!options) {
     const width = r.width === null ? 'has no width' : `is ${r.width} wide`
-    return { itemCode: r.itemCode, problem: `${r.itemCode} ${width} (row ${r.line}) — only ${Object.keys(rule).join(' and ')} have an item code` }
+    return { itemCode: r.itemCode, problem: `${r.itemCode} ${width} (row ${r.line}) — only ${Object.keys(rule).join(', ')} have an item code` }
   }
   const found = options.find((c) => codes.has(c))
   return found ? { itemCode: found, problem: '' } : { itemCode: options[0], problem: `${options[0]} isn't on ITEMCODE MICHAEL (row ${r.line})` }
@@ -188,6 +189,8 @@ export interface MichaelPlanRow {
   sheetQuantity: number
   /** Already withdrawn for it. */
   posted: number
+  /** The part of `posted` under this row's own item, when that can differ. */
+  expected?: number
   /** What a post adds now: sheetQuantity − posted. */
   quantity: number
   /** Withdrawal Nos. (column B) of its rows. */
@@ -229,6 +232,8 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   const stockLeft = new Map(items.map((i) => [i.item_id, Number(i.on_hand)]))
   const plan: MichaelPlanRow[] = []
   const groups = new Map<string, MichaelPlanRow>()
+  /** Group key → the item of the code as typed, when the width picked another one. */
+  const typedItems = new Map<string, PlanItem>()
   const isMichaels = (code: string) => codes.has(upper(code)) || hasWidthRule(code)
   // Rows that can't be added up: one unreadable row each.
   const pushSingle = (row: MichaelPlanRow, note: string) => {
@@ -265,6 +270,8 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
     const group = groups.get(base.key)
     if (!group) {
       groups.set(base.key, { ...base, sheetQuantity: quantity })
+      const typed = itemByCode.get(upper(row.itemCode))
+      if (typed && item && typed.item_id !== item.item_id) typedItems.set(base.key, typed)
       continue
     }
     group.sheetQuantity = round(group.sheetQuantity + quantity)
@@ -277,7 +284,10 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   // Oldest first, so when stock runs short it's the later orders that wait.
   const ordered = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref, undefined, { numeric: true }))
   for (const g of ordered) {
-    const alreadyIn = g.item ? posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0 : 0
+    const expected = g.item ? posted.get(michaelPostedKey(g.ref, g.item.item_id, g.width, g.length)) ?? 0 : 0
+    // Withdrawn under the typed code before it had a width rule: counts too, or it would post twice.
+    const typed = typedItems.get(g.key)
+    const alreadyIn = round(expected + (typed ? posted.get(michaelPostedKey(g.ref, typed.item_id, g.width, g.length)) ?? 0 : 0))
     const clear = cleared.get(g.clearKey)
     if (clear && alreadyIn !== g.sheetQuantity) {
       const same = clear.quantity === g.sheetQuantity
@@ -301,7 +311,7 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
     }
     const done = alreadyIn
     const diff = round(g.sheetQuantity - done)
-    const row = { ...g, posted: done, quantity: diff }
+    const row = { ...g, posted: done, expected, quantity: diff }
     if (diff === 0) {
       plan.push({ ...row, state: 'done', note: 'Already withdrawn' })
       continue
@@ -364,7 +374,7 @@ export function michaelParams(p: MichaelPlanRow, remark: string) {
   return {
     p_item_id: p.item!.item_id,
     p_quantity: p.quantity,
-    p_expected: p.posted,
+    p_expected: p.expected ?? p.posted,
     p_entry_date: p.date,
     p_withdrawal_no: p.ref,
     p_customer: p.customer || null,

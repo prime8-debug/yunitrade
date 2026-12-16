@@ -356,7 +356,7 @@ export function MichaelWithdrawals() {
         </p>
         <p className="text-sm text-slate-600">
           VC40YB, VG and VC40WB are tagged by roll width (G): 0.915 goes to VC40YB_36, VG36 and VC40WB; 1.07 goes to VC40YB_42, VG42 and
-          VC40WB_42. Any other width needs attention.
+          VC40WB_42. SPYB goes to SPYB_36 at 0.915, SPYB at 1.07 and SPYB_48 at 1.22. Any other width needs attention.
         </p>
         {settings.enabled &&
           (stale ? (
