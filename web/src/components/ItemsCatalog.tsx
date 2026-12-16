@@ -74,7 +74,20 @@ export function ItemsCatalog({ editableBeginning }: Props) {
           {countDateError && <span className="text-red-600">{countDateError}</span>}
         </div>
       )}
-      <FilterInput className="w-96 max-w-full mb-2" placeholder="Filter items…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
+      <div className="flex items-center gap-2 mb-2">
+        <FilterInput placeholder="Filter items…" value={query} onChange={setQuery} picked={picked} onPick={setPicked} options={options} />
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!query && !picked}
+          onClick={() => {
+            setQuery('')
+            setPicked(null)
+          }}
+        >
+          Clear
+        </button>
+      </div>
       <div className="card overflow-x-auto">
         <table className="table">
           <thead>
