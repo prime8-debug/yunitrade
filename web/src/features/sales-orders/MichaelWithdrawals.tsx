@@ -12,6 +12,7 @@ import {
   MICHAEL_WITHDRAWALS_URL_KEY,
   addMissingItems,
   fillMissingSizes,
+  hasWidthRule,
   toMichaelItemSizes,
   type MichaelItemSize,
   buildMichaelPlan,
@@ -185,7 +186,7 @@ export function MichaelWithdrawals() {
     const known = new Set(itemList.map((c) => c.trim().toUpperCase()))
     const found = new Map<string, number>()
     for (const r of rows) {
-      if (r.date < from || known.has(r.itemCode.trim().toUpperCase())) continue
+      if (r.date < from || known.has(r.itemCode.trim().toUpperCase()) || hasWidthRule(r.itemCode)) continue
       found.set(r.itemCode, (found.get(r.itemCode) ?? 0) + 1)
     }
     return [...found]
@@ -318,6 +319,10 @@ export function MichaelWithdrawals() {
           Quantity (J) from the sheet, under its Sales Order No. (L), or Withdrawal No. (B) when L is blank. Rows for the same order, item and
           size are added up, so a roll added later posts on its own. Rows short of stock post once stock arrives. From the start date, the
           Sales Orders automation leaves Michael's codes alone.
+        </p>
+        <p className="text-sm text-slate-600">
+          VC40YB, VG and VC40WB are tagged by roll width (G): 0.915 goes to VC40YB_36, VG36 and VC40WB; 1.07 goes to VC40YB_42, VG42 and
+          VC40WB_42. Any other width needs attention.
         </p>
         {settings.enabled &&
           (stale ? (

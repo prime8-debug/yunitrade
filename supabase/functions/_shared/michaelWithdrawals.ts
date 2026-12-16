@@ -5,7 +5,7 @@ import type { PlanItem } from './salesWithdrawals.ts'
 /**
  * Automatic withdrawals from the warehouse's own log, the "WITHDRAWAL MICHAEL" tab.
  * Only item codes on the "ITEMCODE MICHAEL" tab (column A) are handled;
- * the code in column O must be an item code in Items. Width G, Length H and Quantity J are copied as-is.
+ * the code in column O must be an item code in Items (or one in WIDTH_RULES, where the width picks the item). Width G, Length H and Quantity J are copied as-is.
  */
 export const MICHAEL_REMARK = 'Auto from Withdrawal Michael'
 export const MICHAEL_ITEMS_URL_KEY = 'michael_items_csv_url'
@@ -131,6 +131,31 @@ export function toMichaelRows(text: string): MichaelRow[] {
   return rows
 }
 
+/**
+ * Codes Michael writes without the roll size: the Width (column G, in metres) picks the item.
+ * The first code that's on ITEMCODE MICHAEL is used — the 0.915 m VC40WB is listed there as plain VC40WB.
+ */
+const WIDTH_RULES: Record<string, Record<string, string[]>> = {
+  VC40YB: { '0.915': ['VC40YB_36'], '1.07': ['VC40YB_42'] },
+  VC40WB: { '0.915': ['VC40WB_36', 'VC40WB'], '1.07': ['VC40WB_42'] },
+  VG: { '0.915': ['VG36'], '1.07': ['VG42'] },
+}
+
+export const hasWidthRule = (itemCode: string) => upper(itemCode) in WIDTH_RULES
+
+/** The item code a row is withdrawn from, or why its width doesn't lead to one. `codes`: ITEMCODE MICHAEL, upper-cased. */
+function resolveItemCode(r: MichaelRow, codes: Set<string>): { itemCode: string; problem: string } {
+  const rule = WIDTH_RULES[upper(r.itemCode)]
+  if (!rule) return { itemCode: r.itemCode, problem: '' }
+  const options = rule[sizeKey(r.width)]
+  if (!options) {
+    const width = r.width === null ? 'has no width' : `is ${r.width} wide`
+    return { itemCode: r.itemCode, problem: `${r.itemCode} ${width} (row ${r.line}) — only ${Object.keys(rule).join(' and ')} have an item code` }
+  }
+  const found = options.find((c) => codes.has(c))
+  return found ? { itemCode: found, problem: '' } : { itemCode: options[0], problem: `${options[0]} isn't on ITEMCODE MICHAEL (row ${r.line})` }
+}
+
 const sizeKey = (n: number | null | undefined) => (n == null ? '' : String(Number(n)))
 
 /** Withdrawal No. + item + size → what's already withdrawn for it. */
@@ -189,8 +214,10 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
   const plan: MichaelPlanRow[] = []
   const groups = new Map<string, MichaelPlanRow>()
 
-  const inRange = rows.filter((r) => r.date >= from && r.date <= to && codes.has(upper(r.itemCode)))
-  for (const r of inRange) {
+  const inRange = rows.filter((r) => r.date >= from && r.date <= to && (codes.has(upper(r.itemCode)) || hasWidthRule(r.itemCode)))
+  for (const row of inRange) {
+    const { itemCode, problem } = resolveItemCode(row, codes)
+    const r = { ...row, itemCode }
     const ref = r.salesOrder || r.withdrawalNo
     const item = itemByCode.get(upper(r.itemCode)) ?? null
     const base: MichaelPlanRow = {
@@ -208,6 +235,10 @@ export function buildMichaelPlan(input: MichaelPlanInput): MichaelPlanRow[] {
     }
     if (!ref) {
       plan.push({ ...base, key: `line ${r.line}`, sheetQuantity: quantity, note: `No Sales Order No. or Withdrawal No. (row ${r.line})` })
+      continue
+    }
+    if (problem) {
+      plan.push({ ...base, key: `line ${r.line}`, sheetQuantity: quantity, quantity, note: problem })
       continue
     }
     const group = groups.get(base.key)
