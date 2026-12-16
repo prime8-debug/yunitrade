@@ -24,6 +24,8 @@ const BATCH_SIZE = 100
 export const DELETED_AFTER_MINUTES = 15
 /** More than this gone at once looks like a broken sheet, not deleted rows: nothing is voided. */
 export const MAX_DELETED_AT_ONCE = 10
+/** Google now and then serves a published sheet as it was 20+ minutes ago, so changes are checked against this many copies. */
+const SHEET_COPIES = 5
 
 const upper = (s: string) => (s ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
 
@@ -759,6 +761,21 @@ async function saveShipments(db: Db, shipments: MichaelPlan['shipments']): Promi
   return ''
 }
 
+/** A sheet row regardless of its position, which shifts between copies. */
+const rowSignature = (r: MichaelRow) =>
+  [r.date, r.withdrawalNo, r.sku, r.width, r.length, r.quantityText, r.salesOrder, r.itemCode].map((v) => upper(String(v ?? ''))).join('|')
+
+/** More downloads of the sheet, without the ones identical to `first`. */
+async function otherCopies(fetchText: (url: string) => Promise<string>, url: string, first: string): Promise<string[]> {
+  const texts = await Promise.all(
+    Array.from({ length: SHEET_COPIES - 1 }, async (_, i) => {
+      await new Promise((resolve) => setTimeout(resolve, i * 300))
+      return fetchText(`${url}&copy=${i + 1}`)
+    }),
+  )
+  return [...new Set(texts)].filter((t) => t !== first)
+}
+
 /** One run of the job for Michael's sheet: adds new item codes to Items, posts every ready row, then voids what was deleted from it. */
 export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => Promise<string>, today: string): Promise<RunResult> {
   const result: RunResult = { status: 'ok', posted: 0, held: 0, failed: 0, message: null }
@@ -782,12 +799,27 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   const cleared = await loadMichaelClears(db)
   const { rows: plan, splits, shipments } = buildMichaelPlan({ rows, codes, from: s.start, to: today, items: (stock as PlanItem[]) ?? [], posted, cleared })
 
-  const ready = plan.filter((p) => p.state === 'ready')
+  let ready = plan.filter((p) => p.state === 'ready')
   const held = plan.filter((p) => p.state === 'blocked' || p.state === 'changed')
   result.held = held.length
   result.details = held.map((p) => runDetail('review', p, p.note))
   if (ready.length > MAX_POSTS_PER_RUN) {
     throw new Error(`${ready.length} rows are ready at once, so nothing was posted. Check the start date and the sheet.`)
+  }
+
+  const findIn = (text: string, copyRows: MichaelRow[]) =>
+    findDeleted({ rows: copyRows, codes, posted, unfinished: toUnfinishedRefs(text), from: s.start!, to: today })
+  let deleted = findIn(sheetText, rows)
+  if (ready.length > 0 || deleted.length > 0) {
+    // Post only rows that are in every copy, and void only what's missing from every copy.
+    const rowAt = new Map(rows.map((r) => [r.line, r]))
+    for (const text of await otherCopies(fetchText, s.withdrawalsUrl, sheetText)) {
+      const copyRows = toMichaelRows(text)
+      const signatures = new Set(copyRows.map(rowSignature))
+      ready = ready.filter((p) => p.lines.every((line) => signatures.has(rowSignature(rowAt.get(line)!))))
+      const missing = new Map(findIn(text, copyRows).map((d) => [d.withdrawal.id, d]))
+      deleted = deleted.filter((d) => missing.has(d.withdrawal.id)).map((d) => ({ ...d, hold: d.hold || missing.get(d.withdrawal.id)!.hold }))
+    }
   }
 
   const failures: string[] = []
@@ -805,7 +837,6 @@ export async function runMichaelWithdrawals(db: Db, fetchText: (url: string) => 
   }
   const shipmentProblem = await saveShipments(db, shipments)
   const split = await splitMichaelWithdrawals(db, splits)
-  const deleted = findDeleted({ rows, codes, posted, unfinished: toUnfinishedRefs(sheetText), from: s.start, to: today })
   if (deleted.length > 0 && refs.length === 0) throw new Error(`WITHDRAWAL MICHAEL has no rows from ${s.start} on. Check the sheet.`)
   const gone = await voidDeleted(db, deleted)
   result.held += gone.details.length
