@@ -13,6 +13,7 @@ import { AUTO_REMARK } from '../../../../supabase/functions/_shared/autoWithdraw
 import { CHECK_SELECT, CheckBadge, SOURCE_STYLE, WithdrawalSource, withdrawalSource, type CheckInfo } from '../withdraw/withdrawalLabels'
 import { useKeptState, useKeptItem } from '../../lib/useKeptState'
 import { EditWithdrawalDialog, editWithdrawalParams, toEditValues } from '../../components/EditWithdrawalDialog'
+import { EditReceiptDialog, editReceiptParams, toReceiptValues } from '../../components/EditReceiptDialog'
 
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD in local time
 
@@ -513,7 +514,21 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
 
   return (
     <div className="space-y-6">
-      {editingRow && (
+      {editingRow && config.table === 'receipts' && (
+        <EditReceiptDialog
+          title={`${editingRow.item?.item_code ?? ''} · ${editingRow.entry_date}`}
+          initial={toReceiptValues(editingRow as unknown as Record<string, unknown>)}
+          onSave={async (v) => {
+            const { error } = await supabase.rpc('edit_receipt', editReceiptParams(editingRow.id, v))
+            if (error) return /edit_receipt/.test(error.message) ? 'Run migration 0046_edit_receipt.sql in the Supabase SQL editor first.' : errorMessage(error)
+            setMessage({ kind: 'ok', text: `Updated the received entry of ${editingRow.item?.item_code ?? 'the item'}.` })
+            loadRecent()
+            return null
+          }}
+          onClose={() => setEditingRow(null)}
+        />
+      )}
+      {editingRow && config.table === 'withdrawals' && (
         <EditWithdrawalDialog
           title={`${editingRow.item?.item_code ?? ''} · ${editingRow.entry_date}`}
           initial={toEditValues(editingRow as unknown as Record<string, unknown>, Number(editingRow.quantity))}
@@ -710,7 +725,7 @@ export function MovementPage({ config, hideTitle }: { config: MovementConfig; hi
                       </td>
                     )}
                     <td className="text-right whitespace-nowrap no-underline">
-                      {isAdmin && !r.split && config.table === 'withdrawals' && (
+                      {isAdmin && !r.split && (config.table === 'withdrawals' || config.table === 'receipts') && (
                         <button className="text-xs text-blue-600 underline mr-3" onClick={() => setEditingRow(r)}>
                           Edit
                         </button>
